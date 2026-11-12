@@ -1,0 +1,133 @@
+/* ===============================
+BACKGROUND
+================================*/
+
+.stApp{
+    background:#F4F8FC;
+}
+
+/* ===============================
+SIDEBAR
+================================*/
+
+[data-testid="stSidebar"]{
+    background:linear-gradient(
+        180deg,
+        #0F4C81,
+        #1565C0
+    );
+}
+
+[data-testid="stSidebar"] *{
+    color:white;
+}
+
+/* ===============================
+TITLE
+================================*/
+
+h1{
+
+    color:#0F4C81;
+
+    font-weight:bold;
+
+}
+
+/* ===============================
+CARD
+================================*/
+
+div[data-testid="metric-container"]{
+
+    background:white;
+
+    border-radius:15px;
+
+    padding:20px;
+
+    box-shadow:0 5px 20px rgba(0,0,0,.08);
+
+    border-left:8px solid #1565C0;
+
+}
+
+/* ===============================
+BUTTON
+================================*/
+
+.stButton>button{
+
+    width:100%;
+
+    background:#1565C0;
+
+    color:white;
+
+    border-radius:10px;
+
+    height:50px;
+
+    font-size:18px;
+
+    font-weight:bold;
+
+}
+
+.stButton>button:hover{
+
+    background:#0F4C81;
+
+}
+
+/* ===============================
+DATAFRAME
+================================*/
+
+[data-testid="stDataFrame"]{
+
+    border-radius:15px;
+
+    overflow:hidden;
+
+}
+
+/* ===============================
+SUCCESS
+================================*/
+
+.stSuccess{
+
+    border-radius:15px;
+
+}
+
+/* ===============================
+WARNING
+================================*/
+
+.stWarning{
+
+    border-radius:15px;
+
+}
+
+/* ===============================
+INFO
+================================*/
+
+.stInfo{
+
+    border-radius:15px;
+
+}
+
+/* ===============================
+HEADER
+================================*/
+
+hr{
+
+    border:1px solid #1565C0;
+
+}
