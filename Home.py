@@ -178,7 +178,7 @@ st.markdown("""
 st.markdown("""
 <div class="hero">
 
-<h1>🎯 Customer Churn Prediction System</h1>
+<h1>👥🛒 Customer Churn Prediction System 👥🛒</h1>
 
 <p>
 Sistem prediksi Customer Churn berbasis
