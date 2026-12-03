@@ -1,347 +1,481 @@
 
-import os
-import joblib
 import streamlit as st
 import pandas as pd
-import matplotlib.pyplot as plt
+import numpy as np
+import time
 
-from datetime import datetime
 from sklearn.base import clone
 
 
-# ======================================================
-# PAGE CONFIG
-# ======================================================
+# ==========================================================
+# 1. PAGE CONFIG
+# ==========================================================
 
 st.set_page_config(
-    page_title="Training Model",
-    page_icon="🤖",
+    page_title="XGBoost Model Training",
+    page_icon="👁️",
     layout="wide"
 )
 
 
-# ======================================================
-# LOAD CSS
-# ======================================================
-
-def load_css():
-    try:
-        with open("assets/style.css", encoding="utf-8") as f:
-            st.markdown(
-                f"<style>{f.read()}</style>",
-                unsafe_allow_html=True
-            )
-    except FileNotFoundError:
-        pass
-
-
-load_css()
-
-
-# ======================================================
-# HERO
-# ======================================================
+# ==========================================================
+# 2. CSS STYLING
+# ==========================================================
 
 st.markdown("""
-<div style="
-background:linear-gradient(90deg,#0F4C81,#1565C0);
-padding:35px;
-border-radius:20px;
-color:white;
-margin-bottom:25px;
-">
-<h1>🤖 Model Training</h1>
-<p style="font-size:18px;">
-Pelatihan model XGBoost berdasarkan hasil optimasi
-hyperparameter untuk menghasilkan model final
-prediksi customer churn.
+<style>
+
+.stApp {
+    background-color: #F5F7FA;
+}
+
+.block-container {
+    padding-top: 1.5rem;
+    padding-bottom: 2rem;
+}
+
+/* HEADER */
+
+.header {
+    background: linear-gradient(120deg, #103B65, #1976C9);
+    padding: 25px 30px;
+    border-radius: 14px;
+    margin-bottom: 25px;
+}
+
+.header h1 {
+    color: white !important;
+    font-size: 29px;
+    margin: 0;
+}
+
+.header p {
+    color: #EAF3FC !important;
+    font-size: 14px;
+    margin-top: 8px;
+    margin-bottom: 0;
+}
+
+/* METRIC */
+
+.metric-card {
+    background: white;
+    border: 1px solid #E5E7EB;
+    border-radius: 12px;
+    padding: 16px;
+    text-align: center;
+}
+
+.metric-card p {
+    color: #6B7280;
+    font-size: 13px;
+    margin: 0;
+}
+
+.metric-card h2 {
+    color: #174A78;
+    margin: 5px 0;
+}
+
+/* INFO CARD */
+
+.info-card {
+    background: white;
+    border: 1px solid #E5E7EB;
+    border-radius: 12px;
+    padding: 20px;
+    margin-bottom: 12px;
+}
+
+.info-card h4 {
+    color: #174A78 !important;
+    margin-top: 0;
+}
+
+.info-card p {
+    color: #4B5563;
+    font-size: 14px;
+    line-height: 1.8;
+}
+
+/* FOOTER */
+
+.footer {
+    text-align: center;
+    color: #9CA3AF;
+    font-size: 12px;
+    margin-top: 35px;
+    padding: 15px;
+}
+
+</style>
+""", unsafe_allow_html=True)
+
+
+# ==========================================================
+# 3. HEADER
+# ==========================================================
+
+st.markdown("""
+<div class="header">
+<h1>👁️ XGBoost Model Training</h1>
+<p>
+Pelatihan model final XGBoost menggunakan
+hyperparameter terbaik hasil GridSearchCV.
 </p>
 </div>
 """, unsafe_allow_html=True)
 
 
-# ======================================================
-# CHECK REQUIRED DATA
-# ======================================================
+# ==========================================================
+# 4. CHECK PREVIOUS PROCESS
+# ==========================================================
 
-required_keys = [
-    "X_train",
-    "y_train",
-    "final_grid_search",
-    "selected_model",
-    "best_params"
-]
+if not st.session_state.get("preprocessing_done", False):
 
-missing_keys = [
-    key for key in required_keys
-    if key not in st.session_state
-]
-
-if missing_keys:
     st.warning(
-        "Hasil optimasi belum tersedia. "
-        "Selesaikan menu Train-Test Split dan "
-        "Hyperparameter Tuning terlebih dahulu."
+        "Selesaikan Data Preprocessing terlebih dahulu."
     )
+
     st.stop()
 
 
-X_train = st.session_state["X_train"].copy()
-y_train = st.session_state["y_train"].copy()
+if not st.session_state.get("split_done", False):
 
-final_grid = st.session_state["final_grid_search"]
-selected_model = st.session_state["selected_model"]
+    st.warning(
+        "Selesaikan Train Test Split terlebih dahulu."
+    )
+
+    st.stop()
+
+
+if not st.session_state.get("hyperparameter_done", False):
+
+    st.warning(
+        "Selesaikan Hyperparameter Optimization terlebih dahulu."
+    )
+
+    st.stop()
+
+
+# ==========================================================
+# 5. LOAD TRAINING DATA
+# ==========================================================
+
+X_train = st.session_state["X_train"]
+
+y_train = st.session_state["y_train"]
+
 best_params = st.session_state["best_params"]
 
-
-# ======================================================
-# MODEL INFORMATION
-# ======================================================
-
-st.markdown("## 📋 Informasi Model")
-
-c1, c2, c3 = st.columns(3)
-
-with c1:
-    st.metric(
-        "Jumlah Data Training",
-        f"{len(X_train):,}"
-    )
-
-with c2:
-    st.metric(
-        "Jumlah Fitur Input",
-        X_train.shape[1]
-    )
-
-with c3:
-    st.metric(
-        "Best F1-Score CV",
-        f"{final_grid.best_score_:.4f}"
-    )
-
-st.info(f"Model terpilih: **{selected_model}**")
+grid_search = st.session_state["grid_search"]
 
 
-# ======================================================
-# BEST HYPERPARAMETERS
-# ======================================================
+# ==========================================================
+# 6. TRAINING INFORMATION
+# ==========================================================
 
-st.markdown("---")
-st.markdown("## 🎯 Hyperparameter Terbaik")
+st.markdown("### Informasi Training")
 
-params_df = pd.DataFrame(
-    list(best_params.items()),
-    columns=["Hyperparameter", "Nilai"]
-)
+col1, col2, col3 = st.columns(3)
+
+with col1:
+
+    st.markdown(f"""
+    <div class="metric-card">
+    <p>Training Data</p>
+    <h2>{len(X_train):,}</h2>
+    </div>
+    """, unsafe_allow_html=True)
+
+with col2:
+
+    st.markdown(f"""
+    <div class="metric-card">
+    <p>Jumlah Fitur</p>
+    <h2>{X_train.shape[1]}</h2>
+    </div>
+    """, unsafe_allow_html=True)
+
+with col3:
+
+    st.markdown("""
+    <div class="metric-card">
+    <p>Algoritma</p>
+    <h2>XGBoost</h2>
+    </div>
+    """, unsafe_allow_html=True)
+
+
+# ==========================================================
+# 7. BEST HYPERPARAMETERS
+# ==========================================================
+
+st.markdown("### Best Hyperparameters")
+
+params_table = pd.DataFrame({
+
+    "Hyperparameter": [
+        "n_estimators",
+        "max_depth",
+        "learning_rate",
+        "subsample"
+    ],
+
+    "Best Value": [
+        best_params["xgb__n_estimators"],
+        best_params["xgb__max_depth"],
+        best_params["xgb__learning_rate"],
+        best_params["xgb__subsample"]
+    ]
+
+})
 
 st.dataframe(
-    params_df,
+    params_table,
     use_container_width=True,
     hide_index=True
 )
 
 
-# ======================================================
-# TRAIN FINAL MODEL
-# ======================================================
+# ==========================================================
+# 8. TRAINING PROCESS INFORMATION
+# ==========================================================
 
-st.markdown("---")
-st.markdown("## 🚀 Pelatihan Model Final")
+st.markdown("### Proses Pelatihan Model")
 
-st.write(
-    """
-    Model final dibuat menggunakan konfigurasi terbaik
-    dari GridSearchCV. Pipeline mencakup preprocessing,
-    dan jika terpilih, SMOTENC hanya diterapkan pada data
-    training. Data testing tidak digunakan dalam pelatihan.
-    """
-)
+col1, col2 = st.columns(2)
+
+with col1:
+
+    st.markdown("""
+    <div class="info-card">
+    <h4>⚙️ Preprocessing</h4>
+    <p>
+    • Median Imputation<br>
+    • Min-Max Scaling<br>
+    • Modus Imputation<br>
+    • Ordinal Encoding
+    </p>
+    </div>
+    """, unsafe_allow_html=True)
+
+with col2:
+
+    st.markdown("""
+    <div class="info-card">
+    <h4>🤖 Model Training</h4>
+    <p>
+    • SMOTE<br>
+    • XGBoost<br>
+    • Best Hyperparameters<br>
+    • Training menggunakan seluruh training set
+    </p>
+    </div>
+    """, unsafe_allow_html=True)
+
+
+# ==========================================================
+# 9. EXECUTE FINAL TRAINING
+# ==========================================================
+
+st.markdown("### Jalankan Final Training")
 
 if st.button(
-    "🚀 Latih dan Simpan Model Final",
+    "🚀 Mulai Training Model XGBoost",
+    type="primary",
     use_container_width=True
 ):
 
     try:
-        with st.spinner("Melatih model final..."):
 
-            # Ambil estimator dengan konfigurasi terbaik.
-            # Clone agar eksperimen GridSearchCV tetap utuh.
-            final_model = clone(final_grid.best_estimator_)
+        progress_bar = st.progress(0)
 
-            # Fit ulang pada seluruh data training.
-            # Pipeline akan menjalankan preprocessing dan,
-            # bila dipilih, SMOTENC pada data training saja.
-            final_model.fit(X_train, y_train)
+        status_text = st.empty()
 
-            # Buat folder penyimpanan jika belum ada.
-            os.makedirs("models", exist_ok=True)
+        # --------------------------------------------------
+        # A. LOAD BEST ESTIMATOR
+        # --------------------------------------------------
 
-            # Simpan pipeline lengkap, bukan hanya XGBoost.
-            model_path = os.path.join(
-                "models",
-                "final_model.joblib"
-            )
+        status_text.write(
+            "Menyiapkan model dengan hyperparameter terbaik..."
+        )
 
-            joblib.dump(final_model, model_path)
+        progress_bar.progress(20)
 
-            # Simpan informasi eksperimen.
-            metadata = {
-                "selected_model": selected_model,
-                "best_params": best_params,
-                "best_cv_f1": float(final_grid.best_score_),
-                "training_rows": int(len(X_train)),
-                "training_features": list(X_train.columns),
-                "trained_at": datetime.now().isoformat(
-                    timespec="seconds"
-                )
-            }
+        # Membuat salinan pipeline terbaik tanpa
+        # membawa fitted state dari GridSearchCV.
 
-            joblib.dump(
-                metadata,
-                os.path.join("models", "training_metadata.joblib")
-            )
+        final_model = clone(
+            grid_search.best_estimator_
+        )
 
-            # Simpan di session untuk menu berikutnya.
-            st.session_state["final_model"] = final_model
-            st.session_state["model_metadata"] = metadata
-            st.session_state["model_path"] = model_path
 
-            # Hapus hasil downstream lama.
-            for key in [
-                "evaluation_results",
-                "shap_values",
-                "prediction_results"
-            ]:
-                st.session_state.pop(key, None)
+        # --------------------------------------------------
+        # B. TRAIN FINAL MODEL
+        # --------------------------------------------------
 
-        st.success("Model final berhasil dilatih dan disimpan.")
+        status_text.write(
+            "Menjalankan preprocessing, SMOTE, dan XGBoost..."
+        )
+
+        start_time = time.perf_counter()
+
+        final_model.fit(
+            X_train,
+            y_train
+        )
+
+        training_time = time.perf_counter() - start_time
+
+        progress_bar.progress(90)
+
+
+        # --------------------------------------------------
+        # C. SAVE FINAL MODEL
+        # --------------------------------------------------
+
+        st.session_state["final_model"] = final_model
+
+        st.session_state["training_done"] = True
+
+        st.session_state["training_time"] = training_time
+
+        st.session_state["final_model_params"] = best_params.copy()
+
+
+        # --------------------------------------------------
+        # D. CLEAR OLD RESULTS
+        # --------------------------------------------------
+
+        for key in [
+            "evaluation_results",
+            "shap_values",
+            "shap_explainer",
+            "prediction_results"
+        ]:
+
+            st.session_state.pop(key, None)
+
+
+        progress_bar.progress(100)
+
+        status_text.success(
+            "Final XGBoost berhasil dilatih!"
+        )
 
     except Exception as e:
-        st.error(f"Training gagal: {e}")
+
+        st.session_state["training_done"] = False
+
+        st.error(
+            f"Training gagal: {str(e)}"
+        )
 
 
-# ======================================================
-# TRAINING RESULT
-# ======================================================
+# ==========================================================
+# 10. DISPLAY TRAINING RESULTS
+# ==========================================================
 
-if "final_model" in st.session_state:
+if st.session_state.get("training_done", False):
+
+    st.markdown("---")
+
+    st.markdown("### Hasil Final Training")
 
     final_model = st.session_state["final_model"]
-    metadata = st.session_state["model_metadata"]
 
-    st.markdown("---")
-    st.markdown("## ✅ Status Model Final")
+    training_time = st.session_state["training_time"]
 
-    c1, c2 = st.columns(2)
 
-    with c1:
-        st.success("Model siap digunakan.")
+    # ------------------------------------------------------
+    # TRAINING SUMMARY
+    # ------------------------------------------------------
 
-        st.write(f"**Model:** {metadata['selected_model']}")
-        st.write(
-            f"**Data training:** "
-            f"{metadata['training_rows']:,} baris"
-        )
-        st.write(
-            f"**F1-score CV:** "
-            f"{metadata['best_cv_f1']:.4f}"
+    col1, col2, col3 = st.columns(3)
+
+    with col1:
+
+        st.metric(
+            "Jumlah Training Data",
+            f"{len(X_train):,}"
         )
 
-    with c2:
-        st.info("Informasi penyimpanan")
+    with col2:
 
-        st.write(
-            f"**Lokasi:** `{st.session_state['model_path']}`"
-        )
-        st.write(
-            f"**Waktu training:** {metadata['trained_at']}"
+        st.metric(
+            "Training Time",
+            f"{training_time:.2f} detik"
         )
 
-    # ==================================================
-    # FEATURE IMPORTANCE
-    # ==================================================
+    with col3:
 
-    st.markdown("---")
-    st.markdown("## 📊 Feature Importance")
-
-    try:
-        xgb_model = final_model.named_steps["xgb"]
-
-        # Nama fitur setelah preprocessing.
-        feature_names = (
-            final_model.named_steps["preprocessor"]
-            .get_feature_names_out()
+        st.metric(
+            "Jumlah Estimator",
+            best_params["xgb__n_estimators"]
         )
 
-        importances = xgb_model.feature_importances_
 
-        if len(feature_names) != len(importances):
-            st.warning(
-                "Jumlah nama fitur tidak sama dengan "
-                "jumlah feature importance. "
-                "Periksa pipeline dan representasi fitur."
-            )
-        else:
-            importance_df = pd.DataFrame({
-                "Feature": feature_names,
-                "Importance": importances
-            }).sort_values(
-                "Importance",
-                ascending=False
-            )
+    # ------------------------------------------------------
+    # MODEL INFORMATION
+    # ------------------------------------------------------
 
-            st.dataframe(
-                importance_df,
-                use_container_width=True,
-                hide_index=True
-            )
+    st.markdown("#### Konfigurasi Final XGBoost")
 
-            top_n = min(10, len(importance_df))
+    xgb_model = final_model.named_steps["xgb"]
 
-            fig, ax = plt.subplots(figsize=(9, 5))
+    model_information = pd.DataFrame({
 
-            plot_df = importance_df.head(top_n).sort_values(
-                "Importance",
-                ascending=True
-            )
+        "Parameter": [
+            "Algorithm",
+            "n_estimators",
+            "max_depth",
+            "learning_rate",
+            "subsample",
+            "objective"
+        ],
 
-            ax.barh(
-                plot_df["Feature"],
-                plot_df["Importance"]
-            )
+        "Value": [
+            "XGBoost",
+            xgb_model.n_estimators,
+            xgb_model.max_depth,
+            xgb_model.learning_rate,
+            xgb_model.subsample,
+            xgb_model.objective
+        ]
 
-            ax.set_title("Top Feature Importance - XGBoost")
-            ax.set_xlabel("Importance")
-            ax.set_ylabel("Feature")
+    })
 
-            fig.tight_layout()
+    st.dataframe(
+        model_information,
+        use_container_width=True,
+        hide_index=True
+    )
 
-            st.pyplot(fig)
-            plt.close(fig)
 
-            st.download_button(
-                "📥 Download Feature Importance",
-                data=importance_df.to_csv(
-                    index=False
-                ).encode("utf-8"),
-                file_name="feature_importance.csv",
-                mime="text/csv"
-            )
-
-    except Exception as e:
-        st.warning(
-            f"Feature importance belum dapat ditampilkan: {e}"
-        )
-
-    st.markdown("---")
+    # ------------------------------------------------------
+    # MODEL STATUS
+    # ------------------------------------------------------
 
     st.success(
-        """
-        Training selesai. Pipeline final telah disimpan
-        dan dapat digunakan pada menu Evaluation,
-        SHAP Global, SHAP Local, dan Prediction.
-        """
+        "Model final XGBoost berhasil dibangun "
+        "menggunakan seluruh data training."
     )
-ss
+
+    st.info(
+        "Model final telah disimpan dan siap digunakan "
+        "pada tahap Evaluation menggunakan testing set."
+    )
+
+
+# ==========================================================
+# 11. FOOTER
+# ==========================================================
+
+st.markdown("""
+<div class="footer">
+<hr>
+<b>Customer Churn Prediction System</b><br>
+© 2026 All Rights Reserved | XGBoost + SHAP
+</div>
+""", unsafe_allow_html=True)

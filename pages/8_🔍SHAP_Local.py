@@ -2,379 +2,613 @@
 import streamlit as st
 import pandas as pd
 import numpy as np
-import shap
 import matplotlib.pyplot as plt
+import shap
 
-from pathlib import Path
-
+from xgboost import XGBClassifier
+from scipy import sparse
 
 # =========================================================
 # KONFIGURASI HALAMAN
 # =========================================================
+
 st.set_page_config(
-    page_title="SHAP Local - Customer Churn",
-    page_icon="🔎",
+    page_title="SHAP Local",
+    page_icon="👤",
     layout="wide"
 )
-
-
-# =========================================================
-# LOAD CSS
-# =========================================================
-def load_css():
-    css_path = Path("assets/style.css")
-
-    if css_path.exists():
-        with open(css_path, "r", encoding="utf-8") as f:
-            st.markdown(
-                f"<style>{f.read()}</style>",
-                unsafe_allow_html=True
-            )
-
-
-load_css()
-
 
 # =========================================================
 # HEADER
 # =========================================================
-st.markdown(
-    """
-    <div class="hero-banner">
-        <h1>🔎 SHAP Local Explanation</h1>
-        <p>
-            Menjelaskan faktor yang memengaruhi prediksi churn
-            pada setiap pelanggan secara individual.
+
+st.markdown("""
+    <div style="
+        background: linear-gradient(90deg, #123B68, #2874A6);
+        padding: 22px;
+        border-radius: 12px;
+        margin-bottom: 20px;
+    ">
+        <h1 style="color:white; margin:0;">
+            👤 SHAP Local Explanation
+        </h1>
+        <p style="color:#EAF2F8; margin:5px 0 0 0;">
+            Interpretasi prediksi churn pelanggan secara individual
+            menggunakan SHAP.
         </p>
     </div>
-    """,
-    unsafe_allow_html=True
-)
+""", unsafe_allow_html=True)
 
-st.write("")
-
+st.write("""
+Halaman SHAP Local digunakan untuk menjelaskan alasan model
+XGBoost memprediksi seorang pelanggan sebagai Churn atau
+Not Churn. Analisis dilakukan dengan melihat kontribusi
+setiap fitur terhadap hasil prediksi pelanggan tersebut.
+""")
 
 # =========================================================
-# VALIDASI SESSION STATE
+# CEK STATUS MODEL
 # =========================================================
-required_keys = ["final_model", "X_test"]
 
-missing_keys = [
-    key for key in required_keys
-    if key not in st.session_state
-]
-
-if missing_keys:
+if not st.session_state.get("training_done", False):
     st.warning(
-        "Model atau data testing belum tersedia. "
-        "Silakan jalankan Train-Test Split dan Training terlebih dahulu."
+        "Model belum dilatih. Silakan lakukan proses Training terlebih dahulu."
     )
     st.stop()
 
-
-model = st.session_state["final_model"]
-X_test = st.session_state["X_test"]
-
-if X_test.empty:
-    st.error("Data testing kosong.")
-    st.stop()
-
-if not hasattr(model, "named_steps"):
-    st.error("Model tidak berbentuk pipeline.")
-    st.stop()
-
-if "preprocessor" not in model.named_steps or "xgb" not in model.named_steps:
-    st.error(
-        "Pipeline harus memiliki langkah bernama 'preprocessor' dan 'xgb'."
+if not st.session_state.get("split_done", False):
+    st.warning(
+        "Data Train-Test Split belum tersedia."
     )
     st.stop()
 
-preprocessor = model.named_steps["preprocessor"]
-xgb_model = model.named_steps["xgb"]
+final_model = st.session_state.get("final_model")
+X_test = st.session_state.get("X_test")
+y_test = st.session_state.get("y_test")
 
+if final_model is None:
+    st.error("Final model tidak ditemukan.")
+    st.stop()
 
-# =========================================================
-# PILIH PELANGGAN
-# =========================================================
-st.subheader("1. Pilih Pelanggan")
-
-st.write(
-    "Pilih salah satu baris dari data testing untuk melihat "
-    "penjelasan prediksi model."
-)
-
-# Gunakan posisi baris agar tetap berfungsi meskipun indeks
-# DataFrame bukan angka berurutan.
-row_options = list(range(len(X_test)))
-
-selected_position = st.selectbox(
-    "Pilih nomor data pelanggan",
-    options=row_options,
-    format_func=lambda i: f"Pelanggan testing #{i + 1}"
-)
-
-X_customer = X_test.iloc[[selected_position]].copy()
-
-# Tampilkan fitur asli yang dimiliki pelanggan
-with st.expander("Lihat data pelanggan terpilih"):
-    st.dataframe(
-        X_customer.reset_index(drop=True),
-        use_container_width=True
-    )
-
+if X_test is None or len(X_test) == 0:
+    st.error("Data testing tidak tersedia atau kosong.")
+    st.stop()
 
 # =========================================================
-# PREDIKSI PELANGGAN
+# MENGAMBIL MODEL DAN PREPROCESSOR
 # =========================================================
+
 try:
-    prediction = int(model.predict(X_customer)[0])
 
-    probabilities = model.predict_proba(X_customer)[0]
-    classes = list(model.classes_)
+    if not hasattr(final_model, "named_steps"):
+        st.error(
+            "Model bukan pipeline yang dikenali. "
+            "Pastikan model berasal dari proses Training."
+        )
+        st.stop()
 
-    if 1 in classes:
-        churn_index = classes.index(1)
-        churn_probability = float(probabilities[churn_index])
-    else:
-        churn_probability = None
+    pipeline_steps = final_model.named_steps
+
+    # Mencari model XGBoost
+    xgb_model = None
+
+    for step_name, step_model in pipeline_steps.items():
+
+        if isinstance(step_model, XGBClassifier):
+            xgb_model = step_model
+            break
+
+    if xgb_model is None:
+        st.error(
+            "XGBClassifier tidak ditemukan dalam pipeline."
+        )
+        st.stop()
+
+    # Mencari preprocessor
+    preprocessor = None
+
+    for step_name, step_model in pipeline_steps.items():
+
+        if step_model is xgb_model:
+            break
+
+        if hasattr(step_model, "transform"):
+            preprocessor = step_model
+
+    if preprocessor is None:
+        st.error(
+            "Preprocessor tidak ditemukan dalam pipeline."
+        )
+        st.stop()
 
 except Exception as e:
+
+    st.error(f"Terjadi kesalahan membaca model: {e}")
+    st.stop()
+
+# =========================================================
+# INFORMASI DATA
+# =========================================================
+
+st.subheader("1. Informasi Data Pelanggan")
+
+col1, col2, col3 = st.columns(3)
+
+with col1:
+    st.metric(
+        "Jumlah Data Testing",
+        f"{len(X_test):,}"
+    )
+
+with col2:
+    st.metric(
+        "Jumlah Fitur",
+        X_test.shape[1]
+    )
+
+with col3:
+    st.metric(
+        "Model",
+        "XGBoost"
+    )
+
+st.divider()
+
+# =========================================================
+# MEMILIH DATA PELANGGAN
+# =========================================================
+
+st.subheader("2. Pilih Pelanggan yang Akan Dianalisis")
+
+st.write("""
+Pilih salah satu baris data testing untuk melihat penjelasan
+prediksi churn secara individual.
+""")
+
+selected_position = st.selectbox(
+    "Pilih Nomor Data Pelanggan",
+    options=list(range(len(X_test))),
+    format_func=lambda x: f"Pelanggan ke-{x + 1}",
+    index=0
+)
+
+# Mengambil satu baris berdasarkan posisi
+selected_customer = X_test.iloc[[selected_position]]
+
+# Mengambil label aktual jika tersedia
+actual_label = None
+
+if y_test is not None:
+
+    actual_label = np.asarray(y_test)[selected_position]
+
+# =========================================================
+# MENAMPILKAN DATA PELANGGAN
+# =========================================================
+
+st.subheader("3. Informasi Fitur Pelanggan")
+
+customer_display = selected_customer.T.reset_index()
+
+customer_display.columns = [
+    "Fitur",
+    "Nilai"
+]
+
+st.dataframe(
+    customer_display,
+    use_container_width=True,
+    hide_index=True
+)
+
+st.divider()
+
+# =========================================================
+# PREDIKSI MODEL
+# =========================================================
+
+st.subheader("4. Hasil Prediksi Pelanggan")
+
+try:
+
+    predicted_class = int(
+        final_model.predict(selected_customer)[0]
+    )
+
+    predicted_probability = float(
+        final_model.predict_proba(selected_customer)[0, 1]
+    )
+
+    predicted_label = (
+        "Churn" if predicted_class == 1 else "Not Churn"
+    )
+
+    col1, col2, col3 = st.columns(3)
+
+    with col1:
+        st.metric(
+            "Prediksi Pelanggan",
+            predicted_label
+        )
+
+    with col2:
+        st.metric(
+            "Probabilitas Churn",
+            f"{predicted_probability * 100:.2f}%"
+        )
+
+    with col3:
+
+        if actual_label is not None:
+
+            actual_text = (
+                "Churn" if int(actual_label) == 1
+                else "Not Churn"
+            )
+
+            st.metric(
+                "Kelas Aktual",
+                actual_text
+            )
+
+        else:
+            st.metric(
+                "Kelas Aktual",
+                "Tidak tersedia"
+            )
+
+    if predicted_class == 1:
+
+        st.warning(
+            "Model mengidentifikasi pelanggan ini sebagai "
+            "pelanggan yang berpotensi melakukan churn."
+        )
+
+    else:
+
+        st.success(
+            "Model mengidentifikasi pelanggan ini sebagai "
+            "pelanggan yang tidak berpotensi melakukan churn."
+        )
+
+except Exception as e:
+
     st.error(f"Gagal melakukan prediksi: {e}")
     st.stop()
 
-
-# =========================================================
-# TAMPILKAN HASIL PREDIKSI
-# =========================================================
 st.divider()
-st.subheader("2. Hasil Prediksi Pelanggan")
-
-col1, col2 = st.columns(2)
-
-with col1:
-    if prediction == 1:
-        st.error("Hasil Prediksi: CHURN")
-        st.write(
-            "Model memprediksi pelanggan ini termasuk kelas churn."
-        )
-    else:
-        st.success("Hasil Prediksi: TIDAK CHURN")
-        st.write(
-            "Model memprediksi pelanggan ini termasuk kelas tidak churn."
-        )
-
-with col2:
-    if churn_probability is not None:
-        st.metric(
-            "Probabilitas Churn",
-            f"{churn_probability:.2%}"
-        )
-        st.progress(churn_probability)
-    else:
-        st.info(
-            "Probabilitas untuk kelas churn tidak tersedia "
-            "karena kelas 1 tidak ditemukan."
-        )
-
-st.caption(
-    "Probabilitas merupakan keluaran model, bukan kepastian bahwa "
-    "pelanggan akan atau tidak akan churn."
-)
-
 
 # =========================================================
-# NILAI AKTUAL (JIKA TERSEDIA)
+# TRANSFORMASI DATA
 # =========================================================
-if "y_test" in st.session_state:
-    y_test = st.session_state["y_test"]
-    actual_value = int(y_test.iloc[selected_position])
 
-    actual_label = (
-        "CHURN" if actual_value == 1 else "TIDAK CHURN"
-    )
-
-    st.write(f"**Kondisi aktual:** {actual_label}")
-
-    if actual_value == prediction:
-        st.success("Prediksi model sesuai dengan label aktual.")
-    else:
-        st.warning("Prediksi model berbeda dari label aktual.")
-
-
-# =========================================================
-# HITUNG SHAP UNTUK SATU PELANGGAN
-# =========================================================
-st.divider()
-st.subheader("3. Penjelasan SHAP Lokal")
+st.subheader("5. Proses Perhitungan SHAP Local")
 
 try:
-    with st.spinner("Menghitung kontribusi fitur pelanggan..."):
 
-        transformed = preprocessor.transform(X_customer)
+    X_transformed = preprocessor.transform(
+        selected_customer
+    )
 
-        if hasattr(transformed, "toarray"):
-            transformed = transformed.toarray()
+    if sparse.issparse(X_transformed):
+        X_transformed = X_transformed.toarray()
 
-        try:
-            feature_names = list(
-                preprocessor.get_feature_names_out()
+    X_transformed = np.asarray(X_transformed)
+
+    # Mengambil nama fitur hasil preprocessing
+    try:
+
+        feature_names = preprocessor.get_feature_names_out()
+
+        feature_names = [
+            str(name).split("__", 1)[-1]
+            for name in feature_names
+        ]
+
+    except Exception:
+
+        feature_names = [
+            f"Feature_{i+1}"
+            for i in range(X_transformed.shape[1])
+        ]
+
+    if len(feature_names) != X_transformed.shape[1]:
+
+        feature_names = [
+            f"Feature_{i+1}"
+            for i in range(X_transformed.shape[1])
+        ]
+
+    X_local = pd.DataFrame(
+        X_transformed,
+        columns=feature_names
+    )
+
+    # =====================================================
+    # SHAP TREE EXPLAINER
+    # =====================================================
+
+    explainer = shap.TreeExplainer(xgb_model)
+
+    shap_values = explainer.shap_values(
+        X_local
+    )
+
+    if isinstance(shap_values, list):
+        shap_values = shap_values[1]
+
+    shap_values = np.asarray(shap_values)
+
+    # Menangani beberapa format output SHAP
+    if shap_values.ndim == 3:
+
+        if shap_values.shape[-1] == 2:
+            shap_values = shap_values[:, :, 1]
+
+        elif shap_values.shape[1] == 2:
+            shap_values = shap_values[:, 1, :]
+
+        else:
+            raise ValueError(
+                "Format nilai SHAP tidak dikenali."
             )
-        except Exception:
-            feature_names = [
-                f"Feature_{i + 1}"
-                for i in range(transformed.shape[1])
-            ]
 
-        X_customer_transformed = pd.DataFrame(
-            transformed,
-            columns=feature_names
+    if shap_values.shape != X_local.shape:
+
+        raise ValueError(
+            f"Dimensi SHAP {shap_values.shape} "
+            f"tidak sesuai dengan data {X_local.shape}."
         )
 
-        explainer = shap.TreeExplainer(xgb_model)
-        shap_result = explainer(X_customer_transformed)
+    local_shap_values = shap_values[0]
 
-        values = np.asarray(shap_result.values)
-        base_values = np.asarray(shap_result.base_values)
+    # Mengambil base value
+    base_value = np.asarray(
+        explainer.expected_value
+    )
 
-        # Mendukung keluaran SHAP dengan atau tanpa dimensi kelas.
-        if values.ndim == 3:
-            if values.shape[-1] == 2:
-                class_index = list(xgb_model.classes_).index(1)
-            else:
-                class_index = 0
+    if base_value.ndim == 0:
 
-            values = values[:, :, class_index]
+        base_value = float(base_value)
 
-            if base_values.ndim == 2:
-                base_values = base_values[:, class_index]
+    elif base_value.size == 1:
 
-        local_values = values[0]
-        local_base_value = float(base_values.reshape(-1)[0])
+        base_value = float(base_value.reshape(-1)[0])
 
-        local_explanation = shap.Explanation(
-            values=local_values,
-            base_values=local_base_value,
-            data=X_customer_transformed.iloc[0].to_numpy(),
-            feature_names=feature_names
+    elif base_value.size == 2:
+
+        base_value = float(base_value.reshape(-1)[1])
+
+    else:
+
+        raise ValueError(
+            "Format expected_value tidak dikenali."
         )
+
+    # =====================================================
+    # MEMBUAT SHAP EXPLANATION
+    # =====================================================
+
+    explanation = shap.Explanation(
+        values=local_shap_values,
+        base_values=base_value,
+        data=X_local.iloc[0].values,
+        feature_names=feature_names
+    )
+
+    st.success(
+        "Perhitungan SHAP Local berhasil dilakukan."
+    )
 
 except Exception as e:
-    st.error(f"Gagal menghitung nilai SHAP: {e}")
+
+    st.error(
+        f"Terjadi kesalahan saat menghitung SHAP Local: {e}"
+    )
+
     st.stop()
 
-
 # =========================================================
-# WATERFALL PLOT
+# 6. SHAP WATERFALL PLOT
 # =========================================================
-st.markdown("### SHAP Waterfall Plot")
 
-st.write(
-    "Grafik berikut menunjukkan bagaimana kontribusi setiap fitur "
-    "menggeser keluaran model dari nilai dasar menuju keluaran "
-    "untuk pelanggan yang dipilih."
-)
+st.divider()
 
-fig_waterfall = plt.figure(figsize=(11, 7))
+st.subheader("6. SHAP Waterfall Plot")
+
+st.write("""
+Waterfall Plot menunjukkan bagaimana kontribusi setiap fitur
+mengubah nilai dasar model (base value) hingga menghasilkan
+output prediksi untuk pelanggan yang dipilih.
+
+Nilai SHAP positif mendorong output model ke arah Churn,
+sedangkan nilai SHAP negatif mendorong output menjauhi Churn.
+""")
+
+fig = plt.figure(figsize=(11, 7))
 
 shap.plots.waterfall(
-    local_explanation,
-    max_display=min(15, len(feature_names)),
+    explanation,
+    max_display=15,
     show=False
 )
 
-fig_waterfall = plt.gcf()
-fig_waterfall.tight_layout()
-
-st.pyplot(fig_waterfall)
-plt.close(fig_waterfall)
-
-st.caption(
-    "Pada model XGBoost klasifikasi biner, TreeExplainer umumnya "
-    "menjelaskan keluaran raw model (log-odds), bukan langsung "
-    "probabilitas churn. Grafik ini menjelaskan kontribusi terhadap "
-    "keluaran model tersebut."
+plt.title(
+    "SHAP Local - Waterfall Plot",
+    fontsize=14,
+    fontweight="bold"
 )
 
+plt.tight_layout()
+
+st.pyplot(fig, clear_figure=True)
+plt.close("all")
 
 # =========================================================
-# TABEL KONTRIBUSI SHAP
+# 7. SHAP FORCE PLOT
 # =========================================================
+
 st.divider()
-st.subheader("4. Kontribusi Setiap Fitur")
+
+st.subheader("7. SHAP Force Plot")
+
+st.write("""
+Force Plot memperlihatkan kontribusi fitur yang mendorong
+prediksi ke arah Churn dan fitur yang mendorong prediksi
+menjauhi Churn.
+""")
+
+fig = plt.figure(figsize=(14, 3))
+
+shap.force_plot(
+    base_value,
+    local_shap_values,
+    X_local.iloc[0],
+    matplotlib=True,
+    show=False
+)
+
+plt.tight_layout()
+
+st.pyplot(fig, clear_figure=True)
+plt.close("all")
+
+# =========================================================
+# 8. TABEL KONTRIBUSI FITUR
+# =========================================================
+
+st.divider()
+
+st.subheader("8. Tabel Kontribusi Fitur")
 
 contribution_df = pd.DataFrame({
-    "Fitur": feature_names,
-    "Nilai Fitur Setelah Preprocessing":
-        X_customer_transformed.iloc[0].to_numpy(),
-    "Nilai SHAP": local_values,
-    "Absolut SHAP": np.abs(local_values)
+    "Feature": feature_names,
+    "Feature Value": X_local.iloc[0].values,
+    "SHAP Value": local_shap_values
 })
 
-contribution_df["Arah Kontribusi"] = np.where(
-    contribution_df["Nilai SHAP"] > 0,
-    "Mendorong keluaran model naik",
+contribution_df["Direction"] = np.where(
+    contribution_df["SHAP Value"] > 0,
+    "Mendorong Churn",
     np.where(
-        contribution_df["Nilai SHAP"] < 0,
-        "Mendorong keluaran model turun",
-        "Tidak menggeser keluaran model"
+        contribution_df["SHAP Value"] < 0,
+        "Menjauhi Churn",
+        "Tidak Berpengaruh"
     )
 )
 
+contribution_df["Absolute SHAP"] = np.abs(
+    contribution_df["SHAP Value"]
+)
+
 contribution_df = contribution_df.sort_values(
-    "Absolut SHAP",
+    by="Absolute SHAP",
     ascending=False
 ).reset_index(drop=True)
 
 st.dataframe(
-    contribution_df.round(6),
+    contribution_df.style.format({
+        "SHAP Value": "{:.6f}",
+        "Absolute SHAP": "{:.6f}"
+    }),
     use_container_width=True
 )
 
-st.download_button(
-    label="⬇️ Unduh Kontribusi SHAP Lokal",
-    data=contribution_df.to_csv(index=False).encode("utf-8"),
-    file_name=f"shap_local_customer_{selected_position + 1}.csv",
-    mime="text/csv"
-)
-
-
 # =========================================================
-# FITUR PALING BERPENGARUH
+# 9. FITUR YANG PALING BERPENGARUH
 # =========================================================
+
 st.divider()
-st.subheader("5. Faktor yang Paling Berpengaruh")
+
+st.subheader("9. Faktor yang Paling Memengaruhi Prediksi")
 
 top_features = contribution_df.head(5)
 
-for i, row in enumerate(top_features.itertuples(index=False), start=1):
-    st.markdown(
-        f"**{i}. {row[0]}** — "
-        f"Nilai SHAP: `{row[2]:.6f}`  \n"
-        f"{row[4]}"
-    )
+for _, row in top_features.iterrows():
 
-st.info(
-    "Fitur dengan nilai absolut SHAP terbesar merupakan fitur yang "
-    "paling banyak berkontribusi terhadap keluaran model untuk pelanggan "
-    "ini. Kontribusi SHAP tidak membuktikan hubungan sebab-akibat."
+    if row["SHAP Value"] > 0:
+
+        st.markdown(
+            f"- **{row['Feature']}**: "
+            f"mendorong prediksi ke arah Churn "
+            f"(SHAP = {row['SHAP Value']:.6f})."
+        )
+
+    elif row["SHAP Value"] < 0:
+
+        st.markdown(
+            f"- **{row['Feature']}**: "
+            f"mendorong prediksi menjauhi Churn "
+            f"(SHAP = {row['SHAP Value']:.6f})."
+        )
+
+    else:
+
+        st.markdown(
+            f"- **{row['Feature']}**: "
+            f"tidak memberikan kontribusi pada output model "
+            f"(SHAP = 0)."
+        )
+
+# =========================================================
+# 10. DOWNLOAD HASIL SHAP LOCAL
+# =========================================================
+
+st.divider()
+
+st.subheader("10. Download Hasil Analisis")
+
+csv = contribution_df.to_csv(
+    index=False
+).encode("utf-8")
+
+st.download_button(
+    label="📥 Download Hasil SHAP Local",
+    data=csv,
+    file_name=f"shap_local_pelanggan_{selected_position + 1}.csv",
+    mime="text/csv",
+    use_container_width=True
 )
 
+# =========================================================
+# 11. KESIMPULAN
+# =========================================================
+
+st.divider()
+
+st.subheader("11. Ringkasan Interpretasi")
+
+st.markdown(f"""
+Berdasarkan hasil analisis SHAP Local, model XGBoost
+memprediksi pelanggan yang dipilih sebagai **{predicted_label}**
+dengan probabilitas churn sebesar
+**{predicted_probability * 100:.2f}%**.
+
+Interpretasi SHAP menunjukkan kontribusi masing-masing fitur
+terhadap output model untuk pelanggan tersebut.
+
+Informasi ini dapat digunakan untuk memahami alasan di balik
+prediksi model dan menjadi salah satu pertimbangan dalam
+menentukan pendekatan retensi pelanggan.
+""")
+
+st.caption("""
+Catatan metodologi:
+Nilai SHAP pada halaman ini menjelaskan kontribusi fitur
+terhadap raw output (margin) model XGBoost untuk kelas positif.
+Nilai tersebut bukan probabilitas secara langsung.
+""")
 
 # =========================================================
-# CATATAN
+# FOOTER
 # =========================================================
-with st.expander("Catatan Interpretasi"):
-    st.markdown(
-        """
-        - SHAP Local menjelaskan satu pelanggan pada satu waktu.
-        - Nilai SHAP positif mendorong keluaran model ke arah nilai
-          yang lebih tinggi; nilai negatif mendorongnya ke arah lebih rendah.
-        - Karena grafik menggunakan keluaran raw XGBoost, arah tersebut
-          merujuk pada log-odds kelas churn, bukan perubahan langsung
-          dalam persentase probabilitas.
-        - Fitur kategorikal yang diubah dengan OrdinalEncoder ditampilkan
-          sebagai nilai hasil encoding.
-        - Hasil ini dapat menjadi bahan pertimbangan strategi retensi,
-          tetapi keputusan tindakan sebaiknya mempertimbangkan konteks bisnis.
-        """
-    )
+
+st.divider()
+
+st.markdown("""
+    <div style="text-align:center; color:gray; padding:10px;">
+        Customer Churn Prediction using XGBoost and SHAP
+        <br>
+        © 2026
+    </div>
+""", unsafe_allow_html=True)
