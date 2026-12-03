@@ -5,21 +5,20 @@ import numpy as np
 import matplotlib.pyplot as plt
 import shap
 
-from xgboost import XGBClassifier
 from scipy import sparse
 
 # =========================================================
-# KONFIGURASI HALAMAN
+# 1. KONFIGURASI HALAMAN
 # =========================================================
 
 st.set_page_config(
-    page_title="SHAP Global",
+    page_title="SHAP Global Analysis",
     page_icon="🌍",
     layout="wide"
 )
 
 # =========================================================
-# HEADER
+# 2. HEADER
 # =========================================================
 
 st.markdown("""
@@ -30,23 +29,23 @@ st.markdown("""
         margin-bottom: 20px;
     ">
         <h1 style="color:white; margin:0;">
-            🌍 SHAP Global Explanation
+            🌍 SHAP Global Analysis
         </h1>
         <p style="color:#EAF2F8; margin:5px 0 0 0;">
-            Analisis faktor-faktor yang memengaruhi prediksi
+            Analisis kontribusi fitur terhadap prediksi
             churn pelanggan menggunakan SHAP.
         </p>
     </div>
 """, unsafe_allow_html=True)
 
-st.write("""
-Halaman SHAP Global digunakan untuk mengetahui tingkat
-kepentingan setiap fitur dalam memengaruhi hasil prediksi
-model XGBoost secara keseluruhan.
-""")
+st.write(
+    "Halaman ini digunakan untuk mengetahui fitur-fitur "
+    "yang paling berpengaruh terhadap prediksi churn pelanggan "
+    "berdasarkan model XGBoost yang telah dilatih."
+)
 
 # =========================================================
-# CEK STATUS MODEL
+# 3. CEK STATUS TRAINING DAN DATA TESTING
 # =========================================================
 
 if not st.session_state.get("training_done", False):
@@ -57,211 +56,255 @@ if not st.session_state.get("training_done", False):
 
 if not st.session_state.get("split_done", False):
     st.warning(
-        "Data Train-Test Split belum tersedia."
+        "Data Train-Test Split belum tersedia. "
+        "Silakan lakukan pembagian data terlebih dahulu."
     )
     st.stop()
+
+# =========================================================
+# 4. AMBIL MODEL DAN DATA TESTING
+# =========================================================
 
 final_model = st.session_state.get("final_model")
 X_test = st.session_state.get("X_test")
 
 if final_model is None:
-    st.error("Final model tidak ditemukan.")
+    st.error(
+        "Final model tidak ditemukan. Silakan ulangi proses Training."
+    )
     st.stop()
 
 if X_test is None or len(X_test) == 0:
-    st.error("Data testing tidak tersedia atau kosong.")
+    st.error("Data testing tidak ditemukan atau kosong.")
     st.stop()
 
 # =========================================================
-# INFORMASI DATA
+# 5. INFORMASI MODEL DAN DATA
 # =========================================================
 
-st.subheader("1. Informasi Analisis")
+st.subheader("1. Informasi Analisis SHAP")
 
 col1, col2, col3 = st.columns(3)
 
 with col1:
-    st.metric("Jumlah Data Testing", f"{len(X_test):,}")
+    st.metric(
+        "Jumlah Data Testing",
+        f"{len(X_test):,}"
+    )
 
 with col2:
-    st.metric("Jumlah Fitur Awal", X_test.shape[1])
+    st.metric(
+        "Jumlah Fitur Awal",
+        X_test.shape[1]
+    )
 
 with col3:
-    st.metric("Model", "XGBoost")
+    st.metric(
+        "Model",
+        "XGBoost"
+    )
 
 st.divider()
 
 # =========================================================
-# MENGAMBIL PREPROCESSOR DAN XGBOOST DARI PIPELINE
+# 6. MEMERIKSA KOMPONEN PIPELINE
 # =========================================================
 
-try:
+if not hasattr(final_model, "named_steps"):
+    st.error(
+        "Model tidak memiliki struktur Pipeline. "
+        "Periksa kembali halaman Training."
+    )
+    st.stop()
 
-    # Mengambil pipeline dari final_model
-    if not hasattr(final_model, "named_steps"):
-        st.error(
-            "Model bukan pipeline yang dikenali. "
-            "Pastikan final_model berasal dari proses Training."
-        )
-        st.stop()
+named_steps = final_model.named_steps
 
-    pipeline_steps = final_model.named_steps
+if "preprocessor" not in named_steps:
+    st.error(
+        "Komponen preprocessor tidak ditemukan pada pipeline model."
+    )
+    st.stop()
 
-    # Mencari XGBoost classifier
-    xgb_model = None
+if "xgb" not in named_steps:
+    st.error(
+        "Komponen XGBoost dengan nama 'xgb' tidak ditemukan "
+        "pada pipeline model."
+    )
+    st.stop()
 
-    for step_name, step_model in pipeline_steps.items():
-        if isinstance(step_model, XGBClassifier):
-            xgb_model = step_model
-            break
+preprocessor = named_steps["preprocessor"]
+xgb_model = named_steps["xgb"]
 
-    if xgb_model is None:
-        st.error(
-            "XGBClassifier tidak ditemukan dalam pipeline model."
-        )
-        st.stop()
+# =========================================================
+# 7. FUNGSI MENGAMBIL NAMA FITUR
+# =========================================================
 
-    # Mengambil preprocessing pipeline
-    preprocessor = None
-
-    for step_name, step_model in pipeline_steps.items():
-
-        if step_model is xgb_model:
-            break
-
-        if hasattr(step_model, "transform"):
-            preprocessor = step_model
-
-    if preprocessor is None:
-        st.error(
-            "Preprocessor tidak ditemukan dalam pipeline model."
-        )
-        st.stop()
-
-    # =====================================================
-    # TRANSFORMASI DATA TESTING
-    # =====================================================
-
-    X_transformed = preprocessor.transform(X_test)
-
-    # Mengubah sparse matrix menjadi dense matrix
-    if sparse.issparse(X_transformed):
-        X_transformed = X_transformed.toarray()
-
-    X_transformed = np.asarray(X_transformed)
-
-    # =====================================================
-    # NAMA FITUR SETELAH PREPROCESSING
-    # =====================================================
+def get_feature_names(preprocessor, X_test):
 
     try:
         feature_names = preprocessor.get_feature_names_out()
 
-        # Membersihkan nama fitur dari nama transformer
         feature_names = [
-            str(name).split("__", 1)[-1]
+            str(name).replace("num__", "").replace("cat__", "")
             for name in feature_names
         ]
 
     except Exception:
-        feature_names = [
-            f"Feature_{i+1}"
-            for i in range(X_transformed.shape[1])
-        ]
+        feature_names = list(X_test.columns)
 
-    # Memastikan jumlah nama fitur sesuai
-    if len(feature_names) != X_transformed.shape[1]:
-        feature_names = [
-            f"Feature_{i+1}"
-            for i in range(X_transformed.shape[1])
-        ]
+    return feature_names
 
-    # Membuat DataFrame hasil preprocessing
-    X_shap = pd.DataFrame(
-        X_transformed,
-        columns=feature_names
-    )
 
-    # =====================================================
-    # BATAS DATA UNTUK ANALISIS SHAP
-    # =====================================================
+# =========================================================
+# 8. PROSES SHAP GLOBAL
+# =========================================================
 
-    # Maksimal 1000 data testing untuk menjaga waktu komputasi
-    max_samples = min(1000, len(X_shap))
+st.subheader("2. Proses Perhitungan SHAP")
 
-    if len(X_shap) > max_samples:
+st.write(
+    "Perhitungan SHAP menggunakan data testing yang sama "
+    "dengan tahap Evaluation. Data testing terlebih dahulu "
+    "ditransformasikan menggunakan preprocessor dari model final."
+)
 
-        rng = np.random.default_rng(42)
+if st.button(
+    "🚀 Jalankan Analisis SHAP Global",
+    type="primary",
+    use_container_width=True
+):
 
-        selected_indices = rng.choice(
-            len(X_shap),
-            size=max_samples,
-            replace=False
-        )
+    try:
 
-        X_shap = X_shap.iloc[
-            np.sort(selected_indices)
-        ].reset_index(drop=True)
+        with st.spinner(
+            "Sedang menghitung nilai SHAP. Mohon tunggu..."
+        ):
 
-    # =====================================================
-    # MENJALANKAN SHAP TREE EXPLAINER
-    # =====================================================
+            # -------------------------------------------------
+            # TRANSFORMASI DATA TESTING
+            # -------------------------------------------------
 
-    st.subheader("2. Proses Perhitungan SHAP")
+            X_test_transformed = preprocessor.transform(X_test)
 
-    st.write(
-        "SHAP TreeExplainer digunakan untuk menghitung kontribusi "
-        "setiap fitur terhadap output prediksi model XGBoost."
-    )
+            # Mengubah sparse matrix menjadi array
+            if sparse.issparse(X_test_transformed):
+                X_test_transformed = X_test_transformed.toarray()
 
-    if st.button(
-        "🔍 Jalankan Analisis SHAP Global",
-        type="primary",
-        use_container_width=True
-    ):
-
-        with st.spinner("Sedang menghitung nilai SHAP..."):
-
-            explainer = shap.TreeExplainer(xgb_model)
-
-            shap_values = explainer.shap_values(
-                X_shap
+            X_test_transformed = np.asarray(
+                X_test_transformed,
+                dtype=float
             )
 
-            # Menangani format SHAP untuk klasifikasi biner
-            if isinstance(shap_values, list):
-                shap_values = shap_values[1]
+            # -------------------------------------------------
+            # NAMA FITUR HASIL PREPROCESSING
+            # -------------------------------------------------
 
-            shap_values = np.asarray(shap_values)
+            feature_names = get_feature_names(
+                preprocessor,
+                X_test
+            )
 
-            # Beberapa versi SHAP mengembalikan
-            # dimensi (jumlah data, fitur, kelas)
-            if shap_values.ndim == 3:
-
-                if shap_values.shape[-1] == 2:
-                    shap_values = shap_values[:, :, 1]
-
-                elif shap_values.shape[1] == 2:
-                    shap_values = shap_values[:, 1, :]
-
-                else:
-                    raise ValueError(
-                        "Format nilai SHAP tidak dikenali."
-                    )
-
-            if shap_values.shape != X_shap.shape:
+            if X_test_transformed.shape[1] != len(feature_names):
                 raise ValueError(
-                    "Dimensi SHAP tidak sesuai dengan data fitur. "
-                    f"Dimensi SHAP: {shap_values.shape}, "
-                    f"dimensi data: {X_shap.shape}."
+                    "Jumlah fitur hasil preprocessing tidak sama "
+                    "dengan jumlah nama fitur. Periksa konfigurasi "
+                    "preprocessing pada pipeline."
                 )
 
-            # Menyimpan hasil SHAP
+            # -------------------------------------------------
+            # MEMBUAT TREE EXPLAINER
+            # -------------------------------------------------
+
+            explainer = shap.TreeExplainer(
+                xgb_model
+            )
+
+            # -------------------------------------------------
+            # MENGHITUNG NILAI SHAP
+            # -------------------------------------------------
+
+            shap_result = explainer.shap_values(
+                X_test_transformed,
+                check_additivity=False
+            )
+
+            # -------------------------------------------------
+            # MENANGANI FORMAT OUTPUT SHAP
+            # -------------------------------------------------
+
+            if isinstance(shap_result, list):
+
+                # Untuk output berbentuk list per kelas,
+                # gunakan kelas positif Churn (kelas 1).
+                if len(shap_result) > 1:
+                    shap_values = np.asarray(shap_result[1])
+                else:
+                    shap_values = np.asarray(shap_result[0])
+
+            else:
+                shap_values = np.asarray(shap_result)
+
+            # Menangani output SHAP dengan dimensi tambahan
+            if shap_values.ndim == 3:
+
+                # Format umum: jumlah data, fitur, kelas
+                if shap_values.shape[2] > 1:
+                    shap_values = shap_values[:, :, 1]
+                else:
+                    shap_values = shap_values[:, :, 0]
+
+            if shap_values.ndim != 2:
+                raise ValueError(
+                    "Format nilai SHAP tidak sesuai. "
+                    "Diharapkan array dua dimensi "
+                    "(jumlah data x jumlah fitur)."
+                )
+
+            if shap_values.shape[1] != X_test_transformed.shape[1]:
+                raise ValueError(
+                    "Dimensi nilai SHAP tidak sesuai dengan "
+                    "jumlah fitur hasil preprocessing."
+                )
+
+            # -------------------------------------------------
+            # MENGHITUNG SHAP GLOBAL IMPORTANCE
+            # -------------------------------------------------
+
+            mean_abs_shap = np.mean(
+                np.abs(shap_values),
+                axis=0
+            )
+
+            importance_df = pd.DataFrame({
+                "Feature": feature_names,
+                "Mean Absolute SHAP": mean_abs_shap
+            })
+
+            importance_df = importance_df.sort_values(
+                by="Mean Absolute SHAP",
+                ascending=False
+            ).reset_index(drop=True)
+
+            # -------------------------------------------------
+            # MENYIMPAN HASIL SHAP KE SESSION STATE
+            # -------------------------------------------------
+
             st.session_state["shap_global_values"] = shap_values
 
-            st.session_state["shap_global_data"] = X_shap
+            st.session_state["shap_global_data"] = (
+                X_test_transformed
+            )
 
-            st.session_state["shap_global_features"] = feature_names
+            st.session_state["shap_global_features"] = (
+                feature_names
+            )
+
+            st.session_state["shap_global_importance"] = (
+                importance_df
+            )
+
+            st.session_state["shap_global_expected_value"] = (
+                explainer.expected_value
+            )
 
             st.session_state["shap_global_done"] = True
 
@@ -269,80 +312,114 @@ try:
             "Analisis SHAP Global berhasil dilakukan!"
         )
 
-except Exception as e:
+    except Exception as e:
 
-    st.error(
-        f"Terjadi kesalahan pada proses SHAP: {e}"
-    )
+        st.session_state["shap_global_done"] = False
+
+        st.error(
+            f"Terjadi kesalahan saat analisis SHAP: {e}"
+        )
 
 # =========================================================
-# MENAMPILKAN HASIL SHAP GLOBAL
+# 9. MENAMPILKAN HASIL SHAP GLOBAL
 # =========================================================
 
 if st.session_state.get("shap_global_done", False):
 
-    shap_values = st.session_state["shap_global_values"]
+    shap_values = st.session_state.get(
+        "shap_global_values"
+    )
 
-    X_shap = st.session_state["shap_global_data"]
+    X_test_transformed = st.session_state.get(
+        "shap_global_data"
+    )
 
-    feature_names = st.session_state["shap_global_features"]
+    feature_names = st.session_state.get(
+        "shap_global_features"
+    )
 
-    # =====================================================
-    # 3. MENGHITUNG SHAP FEATURE IMPORTANCE
-    # =====================================================
+    importance_df = st.session_state.get(
+        "shap_global_importance"
+    )
+
+    if (
+        shap_values is None
+        or X_test_transformed is None
+        or feature_names is None
+        or importance_df is None
+    ):
+        st.warning(
+            "Hasil SHAP tidak lengkap. "
+            "Silakan jalankan analisis SHAP Global kembali."
+        )
+        st.stop()
 
     st.divider()
 
-    st.subheader("3. SHAP Feature Importance")
-
-    # Rata-rata nilai absolut SHAP
-    mean_abs_shap = np.abs(shap_values).mean(axis=0)
-
-    importance_df = pd.DataFrame({
-        "Feature": feature_names,
-        "Mean Absolute SHAP": mean_abs_shap
-    })
-
-    importance_df = importance_df.sort_values(
-        by="Mean Absolute SHAP",
-        ascending=False
-    ).reset_index(drop=True)
-
-    importance_df["Ranking"] = (
-        np.arange(1, len(importance_df) + 1)
-    )
-
-    importance_df = importance_df[
-        ["Ranking", "Feature", "Mean Absolute SHAP"]
-    ]
-
-    st.write("""
-    Nilai Mean Absolute SHAP menunjukkan rata-rata besarnya
-    kontribusi suatu fitur terhadap output prediksi model.
-    Semakin besar nilainya, semakin tinggi tingkat kepentingan
-    fitur tersebut dalam model.
-    """)
-
     # =====================================================
-    # 4. VISUALISASI FEATURE IMPORTANCE
+    # 10. RINGKASAN HASIL SHAP
     # =====================================================
 
-    top_n = min(15, len(importance_df))
+    st.subheader("3. Ringkasan Hasil SHAP")
 
-    top_features = importance_df.head(top_n).sort_values(
-        by="Mean Absolute SHAP",
-        ascending=True
+    col1, col2, col3 = st.columns(3)
+
+    with col1:
+        st.metric(
+            "Jumlah Data Dianalisis",
+            f"{shap_values.shape[0]:,}"
+        )
+
+    with col2:
+        st.metric(
+            "Jumlah Fitur",
+            f"{shap_values.shape[1]:,}"
+        )
+
+    with col3:
+        st.metric(
+            "Fitur Paling Berpengaruh",
+            importance_df.iloc[0]["Feature"]
+        )
+
+    st.write(
+        "Nilai Mean Absolute SHAP menunjukkan rata-rata "
+        "besarnya kontribusi suatu fitur terhadap output model "
+        "pada seluruh data testing."
     )
+
+    # =====================================================
+    # 11. SHAP FEATURE IMPORTANCE
+    # =====================================================
+
+    st.divider()
+    st.subheader("4. SHAP Feature Importance")
+
+    st.write(
+        "Grafik berikut menunjukkan urutan fitur berdasarkan "
+        "rata-rata nilai absolut SHAP. Semakin besar nilainya, "
+        "semakin besar kontribusi fitur terhadap output prediksi model."
+    )
+
+    top_n = st.slider(
+        "Jumlah fitur yang ditampilkan",
+        min_value=5,
+        max_value=len(importance_df),
+        value=min(10, len(importance_df)),
+        step=1
+    )
+
+    top_features = importance_df.head(top_n).copy()
 
     fig, ax = plt.subplots(figsize=(9, 6))
 
     ax.barh(
-        top_features["Feature"],
-        top_features["Mean Absolute SHAP"]
+        top_features["Feature"][::-1],
+        top_features["Mean Absolute SHAP"][::-1]
     )
 
     ax.set_title(
-        "Global Feature Importance (SHAP)",
+        "Global Feature Importance - SHAP",
         fontsize=14,
         fontweight="bold"
     )
@@ -361,101 +438,113 @@ if st.session_state.get("shap_global_done", False):
     plt.close(fig)
 
     # =====================================================
-    # 5. SHAP SUMMARY BAR PLOT
+    # 12. SHAP SUMMARY PLOT (BEESWARM)
     # =====================================================
 
     st.divider()
+    st.subheader("5. SHAP Summary Plot")
 
-    st.subheader("4. SHAP Summary Bar Plot")
-
-    st.write("""
-    Summary Bar Plot memperlihatkan urutan fitur berdasarkan
-    rata-rata nilai absolut SHAP. Visualisasi ini membantu
-    mengidentifikasi fitur yang paling berpengaruh terhadap
-    prediksi churn pelanggan.
-    """)
-
-    fig = plt.figure(figsize=(9, 6))
-
-    shap.summary_plot(
-        shap_values,
-        X_shap,
-        plot_type="bar",
-        max_display=15,
-        show=False
+    st.write(
+        "Summary Plot memperlihatkan distribusi nilai SHAP "
+        "setiap fitur pada seluruh data testing. Posisi titik "
+        "menunjukkan kontribusi fitur terhadap output model, "
+        "sedangkan warna menunjukkan nilai fitur."
     )
 
-    plt.title(
-        "SHAP Summary Bar Plot",
-        fontsize=14,
-        fontweight="bold"
-    )
+    try:
 
-    plt.tight_layout()
+        fig, ax = plt.subplots(figsize=(10, 7))
 
-    st.pyplot(fig, clear_figure=True)
-    plt.close("all")
+        shap.summary_plot(
+            shap_values,
+            X_test_transformed,
+            feature_names=feature_names,
+            max_display=top_n,
+            show=False
+        )
+
+        plt.tight_layout()
+
+        st.pyplot(plt.gcf())
+        plt.close()
+
+    except Exception as e:
+
+        st.warning(
+            f"Summary Plot tidak dapat ditampilkan: {e}"
+        )
 
     # =====================================================
-    # 6. SHAP SUMMARY BEESWARM PLOT
-    # =====================================================
-
-    st.divider()
-
-    st.subheader("5. SHAP Summary Beeswarm Plot")
-
-    st.write("""
-    Beeswarm Plot menunjukkan distribusi nilai SHAP setiap fitur.
-    Warna menunjukkan nilai fitur, sedangkan posisi titik pada
-    sumbu horizontal menunjukkan arah dan besarnya kontribusi
-    fitur terhadap output prediksi model.
-    """)
-
-    fig = plt.figure(figsize=(10, 7))
-
-    shap.summary_plot(
-        shap_values,
-        X_shap,
-        max_display=15,
-        show=False
-    )
-
-    plt.title(
-        "SHAP Summary Beeswarm Plot",
-        fontsize=14,
-        fontweight="bold"
-    )
-
-    plt.tight_layout()
-
-    st.pyplot(fig, clear_figure=True)
-    plt.close("all")
-
-    # =====================================================
-    # 7. TABEL HASIL SHAP
+    # 13. SHAP SUMMARY BAR PLOT
     # =====================================================
 
     st.divider()
+    st.subheader("6. SHAP Summary Bar Plot")
 
-    st.subheader("6. Tabel Hasil SHAP Global")
+    st.write(
+        "Grafik ini menampilkan rata-rata nilai absolut SHAP "
+        "untuk setiap fitur dan digunakan untuk membandingkan "
+        "tingkat kontribusi fitur secara global."
+    )
+
+    try:
+
+        shap.summary_plot(
+            shap_values,
+            X_test_transformed,
+            feature_names=feature_names,
+            plot_type="bar",
+            max_display=top_n,
+            show=False
+        )
+
+        plt.tight_layout()
+
+        st.pyplot(plt.gcf())
+        plt.close()
+
+    except Exception as e:
+
+        st.warning(
+            f"SHAP Bar Plot tidak dapat ditampilkan: {e}"
+        )
+
+    # =====================================================
+    # 14. TABEL FEATURE IMPORTANCE
+    # =====================================================
+
+    st.divider()
+    st.subheader("7. Tabel Global Feature Importance")
+
+    importance_display = importance_df.copy()
+
+    importance_display.insert(
+        0,
+        "Rank",
+        range(1, len(importance_display) + 1)
+    )
 
     st.dataframe(
-        importance_df.style.format({
+        importance_display.style.format({
             "Mean Absolute SHAP": "{:.6f}"
         }),
-        use_container_width=True
+        use_container_width=True,
+        hide_index=True
     )
 
     # =====================================================
-    # 8. DOWNLOAD HASIL SHAP
+    # 15. DOWNLOAD HASIL SHAP
     # =====================================================
 
-    csv = importance_df.to_csv(
+    st.divider()
+    st.subheader("8. Download Hasil Analisis SHAP")
+
+    csv = importance_display.to_csv(
         index=False
     ).encode("utf-8")
 
     st.download_button(
-        label="📥 Download SHAP Feature Importance",
+        label="📥 Download SHAP Global Importance (CSV)",
         data=csv,
         file_name="shap_global_importance.csv",
         mime="text/csv",
@@ -463,49 +552,41 @@ if st.session_state.get("shap_global_done", False):
     )
 
     # =====================================================
-    # 9. KESIMPULAN
+    # 16. INTERPRETASI HASIL
     # =====================================================
 
     st.divider()
+    st.subheader("9. Interpretasi Hasil SHAP Global")
 
-    st.subheader("7. Ringkasan Interpretasi")
+    top_feature = importance_df.iloc[0]["Feature"]
+    top_value = importance_df.iloc[0]["Mean Absolute SHAP"]
 
-    if len(importance_df) > 0:
+    st.markdown(f"""
+    Berdasarkan hasil analisis SHAP Global, fitur dengan
+    kontribusi terbesar terhadap output prediksi model adalah
+    **{top_feature}**, dengan nilai Mean Absolute SHAP sebesar
+    **{top_value:.6f}**.
 
-        top_feature = importance_df.iloc[0]["Feature"]
+    Nilai tersebut menunjukkan bahwa fitur tersebut memiliki
+    kontribusi rata-rata paling besar terhadap output model
+    dibandingkan fitur lainnya pada data testing yang dianalisis.
 
-        top_value = importance_df.iloc[0]["Mean Absolute SHAP"]
-
-        st.markdown(f"""
-        Berdasarkan hasil analisis SHAP Global, fitur yang memiliki
-        tingkat kepentingan tertinggi adalah **{top_feature}**,
-        dengan nilai Mean Absolute SHAP sebesar
-        **{top_value:.6f}**.
-
-        Hasil ini menunjukkan bahwa fitur tersebut memiliki
-        kontribusi absolut paling besar terhadap output prediksi
-        model XGBoost pada data yang dianalisis.
-
-        Hasil SHAP Global selanjutnya dapat digunakan sebagai dasar
-        untuk memahami faktor-faktor yang berhubungan dengan
-        prediksi churn pelanggan dan mendukung penyusunan strategi
-        retensi pelanggan.
-        """)
-
-    st.caption(
-        "Catatan: Feature importance berdasarkan nilai absolut SHAP "
-        "menunjukkan besarnya pengaruh, bukan arah pengaruh."
-    )
+    Perlu diperhatikan bahwa Mean Absolute SHAP hanya menunjukkan
+    besarnya kontribusi fitur, bukan arah pengaruhnya. Untuk
+    mengetahui apakah nilai fitur meningkatkan atau menurunkan
+    output prediksi churn, perlu diperhatikan Summary Plot dan
+    analisis SHAP Local.
+    """)
 
 else:
 
     st.info(
-        "Hasil SHAP Global belum tersedia. "
+        "Hasil analisis SHAP Global belum tersedia. "
         "Klik tombol 'Jalankan Analisis SHAP Global' untuk memulai."
     )
 
 # =========================================================
-# FOOTER
+# 17. FOOTER
 # =========================================================
 
 st.divider()

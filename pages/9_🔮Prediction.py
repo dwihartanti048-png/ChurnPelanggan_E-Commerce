@@ -5,7 +5,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 
 # =========================================================
-# KONFIGURASI HALAMAN
+# 1. KONFIGURASI HALAMAN
 # =========================================================
 
 st.set_page_config(
@@ -15,7 +15,7 @@ st.set_page_config(
 )
 
 # =========================================================
-# HEADER
+# 2. HEADER
 # =========================================================
 
 st.markdown("""
@@ -30,22 +30,21 @@ st.markdown("""
         </h1>
         <p style="color:#EAF2F8; margin:5px 0 0 0;">
             Prediksi potensi churn pelanggan menggunakan
-            algoritma XGBoost.
+            model XGBoost.
         </p>
     </div>
 """, unsafe_allow_html=True)
 
 st.write("""
-Halaman Prediction digunakan untuk memprediksi kemungkinan
-pelanggan melakukan churn berdasarkan karakteristik dan
-perilaku pelanggan.
-
-Masukkan informasi pelanggan pada formulir berikut,
-kemudian jalankan prediksi menggunakan model XGBoost.
+Halaman Prediction digunakan untuk memprediksi potensi churn
+pelanggan berdasarkan karakteristik dan perilaku pelanggan.
+Pengguna dapat memasukkan data pelanggan, kemudian sistem
+akan menghasilkan prediksi berdasarkan model XGBoost yang
+telah dilatih.
 """)
 
 # =========================================================
-# CEK STATUS MODEL
+# 3. CEK STATUS MODEL
 # =========================================================
 
 if not st.session_state.get("training_done", False):
@@ -54,40 +53,45 @@ if not st.session_state.get("training_done", False):
     )
     st.stop()
 
+if not st.session_state.get("preprocessing_done", False):
+    st.warning(
+        "Preprocessing belum selesai. Silakan lakukan preprocessing terlebih dahulu."
+    )
+    st.stop()
+
 final_model = st.session_state.get("final_model")
 
 if final_model is None:
-    st.error("Final model tidak ditemukan.")
+    st.error(
+        "Final model tidak ditemukan. Silakan ulangi proses Training."
+    )
     st.stop()
 
 # =========================================================
-# MENGAMBIL DATA REFERENSI FITUR
+# 4. MENGAMBIL DATA REFERENSI
 # =========================================================
 
 X_train = st.session_state.get("X_train")
 
-if X_train is None or len(X_train) == 0:
+if X_train is None:
+    X_train = st.session_state.get("X")
+
+if X_train is None:
     st.error(
-        "Data training tidak ditemukan. "
-        "Silakan lakukan Train-Test Split terlebih dahulu."
+        "Data referensi tidak ditemukan. "
+        "Periksa kembali halaman Preprocessing dan Train-Test Split."
     )
     st.stop()
 
-# Fitur yang digunakan model berasal dari X_train.
-feature_columns = list(X_train.columns)
+# Mengambil fitur asli yang digunakan model
+feature_names = list(X_train.columns)
 
-# Mengidentifikasi fitur numerik dan kategorikal.
-numeric_features = X_train.select_dtypes(
-    include=["number"]
-).columns.tolist()
-
-categorical_features = [
-    col for col in feature_columns
-    if col not in numeric_features
-]
+if len(feature_names) == 0:
+    st.error("Daftar fitur prediktor tidak ditemukan.")
+    st.stop()
 
 # =========================================================
-# INFORMASI MODEL
+# 5. INFORMASI MODEL
 # =========================================================
 
 st.subheader("1. Informasi Model Prediksi")
@@ -95,127 +99,128 @@ st.subheader("1. Informasi Model Prediksi")
 col1, col2, col3 = st.columns(3)
 
 with col1:
-    st.metric("Algoritma", "XGBoost")
+    st.metric(
+        "Model Prediksi",
+        "XGBoost"
+    )
 
 with col2:
-    st.metric("Jumlah Fitur", len(feature_columns))
+    st.metric(
+        "Jumlah Fitur",
+        len(feature_names)
+    )
 
 with col3:
-    st.metric("Jumlah Data Training", f"{len(X_train):,}")
+    st.metric(
+        "Status Model",
+        "Siap Digunakan"
+    )
 
 st.divider()
 
 # =========================================================
-# FORM INPUT PELANGGAN
+# 6. FUNGSI PEMBENTUKAN FORM INPUT
+# =========================================================
+
+def get_numeric_default(series):
+    values = pd.to_numeric(series, errors="coerce").dropna()
+
+    if len(values) == 0:
+        return 0.0
+
+    return float(values.median())
+
+
+def get_categorical_options(series):
+    values = series.dropna().unique().tolist()
+
+    # Menjaga urutan pilihan sesuai data
+    return values
+
+
+def build_customer_form():
+
+    customer_data = {}
+
+    numeric_features = st.session_state.get(
+        "numeric_features",
+        st.session_state.get("numerical_features", [])
+    )
+
+    categorical_features = st.session_state.get(
+        "categorical_features",
+        []
+    )
+
+    col1, col2 = st.columns(2)
+
+    for index, feature in enumerate(feature_names):
+
+        reference_series = X_train[feature]
+
+        if feature in numeric_features:
+
+            default_value = get_numeric_default(
+                reference_series
+            )
+
+            with (col1 if index % 2 == 0 else col2):
+
+                customer_data[feature] = st.number_input(
+                    label=str(feature),
+                    value=default_value,
+                    key=f"prediction_{feature}",
+                    help=(
+                        "Masukkan nilai fitur sesuai karakteristik "
+                        "pelanggan."
+                    )
+                )
+
+        else:
+
+            options = get_categorical_options(
+                reference_series
+            )
+
+            with (col1 if index % 2 == 0 else col2):
+
+                if len(options) > 0:
+
+                    customer_data[feature] = st.selectbox(
+                        label=str(feature),
+                        options=options,
+                        key=f"prediction_{feature}",
+                        help=(
+                            "Pilih kategori sesuai data pelanggan."
+                        )
+                    )
+
+                else:
+
+                    customer_data[feature] = st.text_input(
+                        label=str(feature),
+                        key=f"prediction_{feature}",
+                        help="Masukkan nilai kategori pelanggan."
+                    )
+
+    return customer_data
+
+
+# =========================================================
+# 7. FORM INPUT DATA PELANGGAN
 # =========================================================
 
 st.subheader("2. Input Data Pelanggan")
 
 st.write("""
-Masukkan data pelanggan berdasarkan fitur yang digunakan
-dalam proses pelatihan model.
+Masukkan karakteristik pelanggan pada kolom berikut.
+Nilai awal setiap fitur diambil dari median data numerik
+atau kategori yang tersedia pada data training.
 """)
 
-input_data = {}
+with st.form("customer_prediction_form"):
 
-with st.form("prediction_form"):
-
-    st.markdown("#### Informasi Pelanggan")
-
-    col_left, col_right = st.columns(2)
-
-    for index, feature in enumerate(feature_columns):
-
-        target_column = (
-            col_left if index % 2 == 0 else col_right
-        )
-
-        with target_column:
-
-            # ---------------------------------------------
-            # FITUR NUMERIK
-            # ---------------------------------------------
-
-            if feature in numeric_features:
-
-                values = pd.to_numeric(
-                    X_train[feature],
-                    errors="coerce"
-                ).dropna()
-
-                if len(values) > 0:
-
-                    default_value = float(values.median())
-
-                    min_value = float(values.min())
-                    max_value = float(values.max())
-
-                    # Menghindari min_value dan max_value sama
-                    if min_value == max_value:
-
-                        input_value = st.number_input(
-                            feature,
-                            value=default_value,
-                            key=f"prediction_{feature}"
-                        )
-
-                    else:
-
-                        input_value = st.number_input(
-                            feature,
-                            value=default_value,
-                            key=f"prediction_{feature}"
-                        )
-
-                else:
-
-                    input_value = st.number_input(
-                        feature,
-                        value=0.0,
-                        key=f"prediction_{feature}"
-                    )
-
-                input_data[feature] = input_value
-
-            # ---------------------------------------------
-            # FITUR KATEGORIKAL
-            # ---------------------------------------------
-
-            else:
-
-                categories = (
-                    X_train[feature]
-                    .dropna()
-                    .unique()
-                    .tolist()
-                )
-
-                if len(categories) > 0:
-
-                    categories = sorted(
-                        categories,
-                        key=lambda x: str(x)
-                    )
-
-                    selected_value = st.selectbox(
-                        feature,
-                        options=categories,
-                        format_func=lambda x: str(x),
-                        key=f"prediction_{feature}"
-                    )
-
-                    input_data[feature] = selected_value
-
-                else:
-
-                    input_value = st.text_input(
-                        feature,
-                        key=f"prediction_{feature}"
-                    )
-
-                    input_data[feature] = input_value
-
-    st.divider()
+    customer_data = build_customer_form()
 
     submitted = st.form_submit_button(
         "🔍 Prediksi Churn Pelanggan",
@@ -224,187 +229,225 @@ with st.form("prediction_form"):
     )
 
 # =========================================================
-# PROSES PREDIKSI
+# 8. PROSES PREDIKSI
 # =========================================================
 
 if submitted:
 
     try:
 
-        # Membuat DataFrame dengan urutan fitur yang sama
-        # seperti data training.
+        with st.spinner("Sedang melakukan prediksi..."):
 
-        customer_data = pd.DataFrame(
-            [input_data],
-            columns=feature_columns
-        )
-
-        # Memastikan data numerik memiliki tipe yang sesuai
-        for feature in numeric_features:
-
-            customer_data[feature] = pd.to_numeric(
-                customer_data[feature],
-                errors="coerce"
+            # Membentuk DataFrame dengan urutan fitur yang benar
+            input_df = pd.DataFrame(
+                [customer_data],
+                columns=feature_names
             )
 
-        # Melakukan prediksi menggunakan final model
-        prediction = int(
-            final_model.predict(customer_data)[0]
-        )
+            # Menyamakan tipe data numerik dengan data training
+            for feature in feature_names:
 
-        probability = final_model.predict_proba(
-            customer_data
-        )[0]
+                if feature in st.session_state.get(
+                    "numeric_features",
+                    st.session_state.get("numerical_features", [])
+                ):
 
-        # Mengambil probabilitas kelas Churn (kelas 1)
-        classes = list(final_model.classes_)
+                    input_df[feature] = pd.to_numeric(
+                        input_df[feature],
+                        errors="coerce"
+                    )
 
-        churn_class_index = classes.index(1)
+            # -------------------------------------------------
+            # PREDIKSI KELAS
+            # -------------------------------------------------
 
-        churn_probability = float(
-            probability[churn_class_index]
-        )
+            predicted_class = int(
+                final_model.predict(input_df)[0]
+            )
 
-        not_churn_probability = 1 - churn_probability
+            # -------------------------------------------------
+            # PREDIKSI PROBABILITAS
+            # -------------------------------------------------
 
-        # Menentukan label hasil prediksi
-        prediction_label = (
-            "Churn" if prediction == 1 else "Not Churn"
-        )
+            if not hasattr(final_model, "predict_proba"):
+                raise ValueError(
+                    "Model tidak memiliki fungsi predict_proba()."
+                )
 
-        # Menyimpan hasil prediksi
-        prediction_result = {
-            "customer_data": customer_data,
-            "prediction": prediction,
-            "prediction_label": prediction_label,
-            "churn_probability": churn_probability,
-            "not_churn_probability": not_churn_probability
-        }
+            probabilities = final_model.predict_proba(
+                input_df
+            )[0]
 
-        st.session_state["latest_prediction"] = prediction_result
+            model_classes = np.asarray(
+                final_model.classes_
+            )
 
-        st.session_state["prediction_done"] = True
+            if 1 not in model_classes or 0 not in model_classes:
+                raise ValueError(
+                    "Model harus memiliki kelas Not Churn (0) "
+                    "dan Churn (1)."
+                )
+
+            churn_index = np.where(
+                model_classes == 1
+            )[0][0]
+
+            not_churn_index = np.where(
+                model_classes == 0
+            )[0][0]
+
+            churn_probability = float(
+                probabilities[churn_index]
+            )
+
+            not_churn_probability = float(
+                probabilities[not_churn_index]
+            )
+
+            prediction_label = (
+                "Churn"
+                if predicted_class == 1
+                else "Not Churn"
+            )
+
+            # -------------------------------------------------
+            # MENYIMPAN HASIL PREDIKSI
+            # -------------------------------------------------
+
+            latest_prediction = {
+                "customer_data": customer_data,
+                "prediction": predicted_class,
+                "prediction_label": prediction_label,
+                "churn_probability": churn_probability,
+                "not_churn_probability": not_churn_probability
+            }
+
+            st.session_state["latest_prediction"] = (
+                latest_prediction
+            )
+
+            st.session_state["prediction_done"] = True
+
+        st.success("Prediksi pelanggan berhasil dilakukan!")
 
     except Exception as e:
+
+        st.session_state["prediction_done"] = False
 
         st.error(
             f"Terjadi kesalahan saat melakukan prediksi: {e}"
         )
 
 # =========================================================
-# MENAMPILKAN HASIL PREDIKSI
+# 9. MENAMPILKAN HASIL PREDIKSI
 # =========================================================
 
 if st.session_state.get("prediction_done", False):
 
-    result = st.session_state["latest_prediction"]
+    results = st.session_state.get(
+        "latest_prediction"
+    )
 
-    prediction = result["prediction"]
-    prediction_label = result["prediction_label"]
-
-    churn_probability = result["churn_probability"]
-    not_churn_probability = result["not_churn_probability"]
+    if results is None:
+        st.warning("Hasil prediksi tidak ditemukan.")
+        st.stop()
 
     st.divider()
+    st.subheader("3. Hasil Prediksi Churn")
 
-    st.subheader("3. Hasil Prediksi Pelanggan")
+    predicted_class = results["prediction"]
+    prediction_label = results["prediction_label"]
 
-    # -----------------------------------------------------
-    # HASIL PREDIKSI
-    # -----------------------------------------------------
+    churn_probability = results["churn_probability"]
+    not_churn_probability = results["not_churn_probability"]
 
-    col1, col2 = st.columns(2)
+    col1, col2, col3 = st.columns(3)
 
     with col1:
 
-        st.markdown("#### Status Prediksi")
-
-        if prediction == 1:
-
-            st.error(
-                "⚠️ CHURN"
-            )
-
-            st.write(
-                "Model memprediksi pelanggan berpotensi melakukan churn."
-            )
-
-        else:
-
-            st.success(
-                "✅ NOT CHURN"
-            )
-
-            st.write(
-                "Model memprediksi pelanggan tidak berpotensi melakukan churn."
-            )
+        st.metric(
+            "Hasil Prediksi",
+            prediction_label
+        )
 
     with col2:
 
-        st.markdown("#### Probabilitas Churn")
-
         st.metric(
-            "Churn Probability",
+            "Probabilitas Churn",
             f"{churn_probability * 100:.2f}%"
         )
 
-        st.progress(
-            churn_probability
-        )
+    with col3:
 
-        st.caption(
-            f"Probabilitas Not Churn: "
+        st.metric(
+            "Probabilitas Not Churn",
             f"{not_churn_probability * 100:.2f}%"
         )
 
-    # -----------------------------------------------------
-    # VISUALISASI PROBABILITAS
-    # -----------------------------------------------------
+    if predicted_class == 1:
+
+        st.warning("""
+        **Pelanggan diprediksi berpotensi melakukan churn.**
+
+        Pelanggan ini dapat menjadi perhatian dalam penyusunan
+        strategi retensi pelanggan.
+        """)
+
+    else:
+
+        st.success("""
+        **Pelanggan diprediksi tidak berpotensi melakukan churn.**
+
+        Pelanggan ini dapat tetap dipantau untuk menjaga
+        kepuasan dan loyalitas pelanggan.
+        """)
+
+    # =====================================================
+    # 10. VISUALISASI PROBABILITAS
+    # =====================================================
 
     st.divider()
-
     st.subheader("4. Visualisasi Probabilitas Prediksi")
-
-    probability_df = pd.DataFrame({
-        "Kategori": ["Not Churn", "Churn"],
-        "Probabilitas": [
-            not_churn_probability * 100,
-            churn_probability * 100
-        ]
-    })
 
     fig, ax = plt.subplots(figsize=(8, 4))
 
-    bars = ax.bar(
-        probability_df["Kategori"],
-        probability_df["Probabilitas"]
+    labels = [
+        "Not Churn",
+        "Churn"
+    ]
+
+    values = [
+        not_churn_probability * 100,
+        churn_probability * 100
+    ]
+
+    bars = ax.barh(
+        labels,
+        values
     )
+
+    ax.set_xlim(0, 100)
+
+    ax.set_xlabel("Probability (%)")
 
     ax.set_title(
         "Customer Churn Prediction Probability",
-        fontsize=14,
+        fontsize=13,
         fontweight="bold"
     )
 
-    ax.set_ylabel("Probability (%)")
-
-    ax.set_ylim(0, 100)
-
     ax.grid(
-        axis="y",
+        axis="x",
         alpha=0.3
     )
 
-    for bar in bars:
-
-        height = bar.get_height()
+    for bar, value in zip(bars, values):
 
         ax.text(
-            bar.get_x() + bar.get_width() / 2,
-            height + 1,
-            f"{height:.2f}%",
-            ha="center",
-            fontsize=11
+            value + 1,
+            bar.get_y() + bar.get_height() / 2,
+            f"{value:.2f}%",
+            va="center"
         )
 
     plt.tight_layout()
@@ -412,73 +455,54 @@ if st.session_state.get("prediction_done", False):
     st.pyplot(fig)
     plt.close(fig)
 
-    # -----------------------------------------------------
-    # DATA PELANGGAN YANG DIPREDIKSI
-    # -----------------------------------------------------
+    # =====================================================
+    # 11. INFORMASI DATA PELANGGAN
+    # =====================================================
 
     st.divider()
+    st.subheader("5. Data Pelanggan yang Diprediksi")
 
-    st.subheader("5. Data Pelanggan yang Dianalisis")
+    customer_display = pd.DataFrame(
+        [results["customer_data"]]
+    ).T.reset_index()
+
+    customer_display.columns = [
+        "Fitur",
+        "Nilai"
+    ]
 
     st.dataframe(
-        result["customer_data"],
-        use_container_width=True
+        customer_display,
+        use_container_width=True,
+        hide_index=True
     )
 
-    # -----------------------------------------------------
-    # REKOMENDASI AWAL
-    # -----------------------------------------------------
+    # =====================================================
+    # 12. DOWNLOAD HASIL PREDIKSI
+    # =====================================================
 
     st.divider()
+    st.subheader("6. Download Hasil Prediksi")
 
-    st.subheader("6. Rekomendasi Awal")
+    prediction_export = pd.DataFrame({
+        "Prediction": [prediction_label],
+        "Churn Probability": [churn_probability],
+        "Not Churn Probability": [not_churn_probability]
+    })
 
-    if prediction == 1:
+    customer_export = pd.DataFrame(
+        [results["customer_data"]]
+    )
 
-        st.warning("""
-        **Pelanggan terindikasi berpotensi churn.**
+    export_df = pd.concat(
+        [
+            customer_export,
+            prediction_export
+        ],
+        axis=1
+    )
 
-        Beberapa tindakan retensi yang dapat dipertimbangkan:
-
-        - Menghubungi pelanggan untuk mengetahui kendala yang dialami.
-        - Memberikan penawaran atau kupon yang relevan.
-        - Mengevaluasi pengalaman pelanggan saat menggunakan layanan.
-        - Memberikan layanan khusus sesuai kebutuhan pelanggan.
-
-        Rekomendasi ini merupakan saran awal dan perlu disesuaikan
-        dengan karakteristik pelanggan.
-        """)
-
-    else:
-
-        st.success("""
-        **Pelanggan diprediksi tidak berpotensi churn.**
-
-        Beberapa tindakan yang dapat dipertimbangkan:
-
-        - Mempertahankan kualitas layanan.
-        - Menjaga komunikasi dengan pelanggan.
-        - Memberikan program loyalitas yang sesuai.
-        - Memantau perubahan perilaku pelanggan secara berkala.
-        """)
-
-    # -----------------------------------------------------
-    # DOWNLOAD HASIL PREDIKSI
-    # -----------------------------------------------------
-
-    st.divider()
-
-    st.subheader("7. Download Hasil Prediksi")
-
-    download_data = result["customer_data"].copy()
-
-    download_data["Prediction"] = prediction_label
-
-    download_data["Churn Probability"] = churn_probability
-
-    download_data["Not Churn Probability"] = not_churn_probability
-
-    csv = download_data.to_csv(
+    csv = export_df.to_csv(
         index=False
     ).encode("utf-8")
 
@@ -490,15 +514,40 @@ if st.session_state.get("prediction_done", False):
         use_container_width=True
     )
 
+    # =====================================================
+    # 13. RINGKASAN PREDIKSI
+    # =====================================================
+
+    st.divider()
+    st.subheader("7. Ringkasan Hasil Prediksi")
+
+    st.markdown(f"""
+    Berdasarkan data pelanggan yang dimasukkan, model XGBoost
+    menghasilkan prediksi **{prediction_label}** dengan
+    probabilitas churn sebesar
+    **{churn_probability * 100:.2f}%**.
+
+    Hasil prediksi ini dapat digunakan sebagai informasi awal
+    untuk mengidentifikasi pelanggan yang berpotensi melakukan
+    churn dan menjadi dasar dalam penyusunan strategi retensi
+    pelanggan.
+    """)
+
+    st.caption("""
+    Catatan: Probabilitas merupakan keluaran model berdasarkan
+    data yang dimasukkan. Hasil prediksi bukan kepastian bahwa
+    pelanggan akan melakukan churn.
+    """)
+
 else:
 
     st.info(
-        "Silakan isi formulir pelanggan dan klik "
-        "'Prediksi Churn Pelanggan' untuk melihat hasil prediksi."
+        "Belum ada hasil prediksi. Silakan masukkan data pelanggan "
+        "dan klik tombol Prediksi Churn Pelanggan."
     )
 
 # =========================================================
-# FOOTER
+# 14. FOOTER
 # =========================================================
 
 st.divider()

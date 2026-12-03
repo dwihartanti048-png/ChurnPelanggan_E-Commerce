@@ -470,6 +470,126 @@ if st.session_state.get("training_done", False):
 
 # ==========================================================
 # 11. FOOTER
+import streamlit as st
+import time
+
+st.set_page_config(
+    page_title="Model Training",
+    page_icon="🤖",
+    layout="wide"
+)
+
+st.title("🤖 Final Model Training")
+
+if not st.session_state.get("hyperparameter_done", False):
+    st.warning("Selesaikan Hyperparameter Tuning terlebih dahulu.")
+    st.stop()
+
+best_model = st.session_state.get("best_model")
+selected_model = st.session_state.get("selected_model")
+best_cv_f1 = st.session_state.get("best_cv_f1")
+
+X_train = st.session_state.get("X_train")
+y_train = st.session_state.get("y_train")
+
+if best_model is None:
+    st.error("Model terpilih tidak ditemukan.")
+    st.stop()
+
+st.subheader("Model Terpilih")
+
+st.success(selected_model)
+
+st.metric(
+    "Mean F1-CV",
+    f"{best_cv_f1:.4f}"
+)
+
+st.write(
+    "Model terpilih dari proses Cross-Validation "
+    "akan digunakan sebagai model final."
+)
+
+if st.button(
+    "🚀 Jalankan Final Model Training",
+    type="primary",
+    use_container_width=True
+):
+
+    try:
+
+        from sklearn.base import clone
+
+        with st.spinner("Melatih model final..."):
+
+            start_time = time.time()
+
+            # Clone model terpilih
+            final_model = clone(best_model)
+
+            # Fit ulang hanya menggunakan seluruh data training
+            final_model.fit(X_train, y_train)
+
+            training_time = time.time() - start_time
+
+        st.session_state["final_model"] = final_model
+        st.session_state["training_done"] = True
+        st.session_state["training_time"] = training_time
+        st.session_state["final_model_params"] = (
+            final_model.get_params()
+        )
+
+        # Hapus hasil evaluasi dan interpretasi model lama
+        for key in [
+            "evaluation_done",
+            "evaluation_results",
+            "shap_global_done",
+            "shap_global_values",
+            "shap_local_done",
+            "prediction_done",
+            "latest_prediction"
+        ]:
+            st.session_state.pop(key, None)
+
+        st.success("Final model berhasil dilatih!")
+
+        st.metric(
+            "Waktu Training",
+            f"{training_time:.2f} detik"
+        )
+
+    except Exception as e:
+
+        st.error(
+            f"Terjadi kesalahan saat training: {e}"
+        )
+
+if st.session_state.get("training_done", False):
+
+    st.divider()
+
+    st.subheader("Status Final Model")
+
+    st.success(
+        f"Model siap digunakan: "
+        f"{st.session_state['selected_model']}"
+    )
+
+    st.metric(
+        "Mean F1-CV",
+        f"{st.session_state['best_cv_f1']:.4f}"
+    )
+
+st.divider()
+
+st.markdown("""
+<div style="text-align:center; color:gray;">
+    Customer Churn Prediction using XGBoost and SHAP
+    <br>
+    © 2026
+</div>
+""", unsafe_allow_html=True)
+
 # ==========================================================
 
 st.markdown("""

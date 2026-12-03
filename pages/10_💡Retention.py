@@ -3,19 +3,22 @@ import streamlit as st
 import pandas as pd
 import numpy as np
 import matplotlib.pyplot as plt
+import shap
+
+from scipy import sparse
 
 # =========================================================
-# KONFIGURASI HALAMAN
+# 1. KONFIGURASI HALAMAN
 # =========================================================
 
 st.set_page_config(
-    page_title="Retention Strategy",
+    page_title="Customer Retention Strategy",
     page_icon="🎯",
     layout="wide"
 )
 
 # =========================================================
-# HEADER
+# 2. HEADER
 # =========================================================
 
 st.markdown("""
@@ -30,795 +33,866 @@ st.markdown("""
         </h1>
         <p style="color:#EAF2F8; margin:5px 0 0 0;">
             Rekomendasi strategi retensi pelanggan berdasarkan
-            prediksi XGBoost dan interpretasi SHAP.
+            prediksi churn XGBoost dan interpretasi SHAP.
         </p>
     </div>
 """, unsafe_allow_html=True)
 
 st.write("""
-Halaman ini membantu mengidentifikasi pelanggan yang perlu
-mendapatkan perhatian dan menyusun rekomendasi strategi retensi
-berdasarkan hasil prediksi churn serta faktor yang memengaruhi
-prediksi model.
+Halaman Retention digunakan untuk membantu mengidentifikasi
+faktor yang mendorong prediksi churn dan menyusun rekomendasi
+tindakan retensi berdasarkan karakteristik pelanggan.
 """)
 
 # =========================================================
-# FUNGSI BANTU
+# 3. CEK STATUS MODEL DAN PREDICTION
 # =========================================================
 
-def normalize_name(name):
-    """Menormalkan nama fitur untuk pencocokan."""
-    return (
-        str(name)
-        .lower()
-        .replace("_", "")
-        .replace(" ", "")
-        .replace("-", "")
+if not st.session_state.get("training_done", False):
+    st.warning(
+        "Model belum dilatih. Silakan lakukan Training terlebih dahulu."
     )
+    st.stop()
 
-
-def find_feature(data, candidates):
-    """Mencari nama kolom berdasarkan beberapa kemungkinan nama."""
-    lookup = {
-        normalize_name(col): col
-        for col in data.columns
-    }
-
-    for candidate in candidates:
-        key = normalize_name(candidate)
-
-        if key in lookup:
-            return lookup[key]
-
-    return None
-
-
-def get_shap_retention_recommendation(feature, value, direction):
-    """
-    Membuat rekomendasi berdasarkan fitur yang memiliki
-    kontribusi terhadap prediksi churn.
-    """
-
-    feature_name = normalize_name(feature)
-
-    recommendations = {
-        "tenure": {
-            "positive": (
-                "Evaluasi pengalaman pelanggan, berikan program "
-                "loyalitas, dan tawarkan insentif untuk meningkatkan "
-                "hubungan jangka panjang."
-            ),
-            "negative": (
-                "Pertahankan hubungan baik melalui program loyalitas "
-                "dan komunikasi berkala."
-            )
-        },
-
-        "satisfactionScore": {
-            "positive": (
-                "Lakukan survei kepuasan, identifikasi keluhan, "
-                "dan tingkatkan kualitas pelayanan."
-            ),
-            "negative": (
-                "Pertahankan kualitas layanan dan pengalaman "
-                "pelanggan yang sudah berjalan baik."
-            )
-        },
-
-        "complain": {
-            "positive": (
-                "Prioritaskan penyelesaian keluhan pelanggan, "
-                "berikan tindak lanjut, dan lakukan evaluasi "
-                "terhadap penyebab keluhan."
-            ),
-            "negative": (
-                "Pertahankan kualitas layanan dan lakukan "
-                "pemantauan kepuasan pelanggan."
-            )
-        },
-
-        "daysincelastorder": {
-            "positive": (
-                "Lakukan pendekatan kembali melalui pengingat "
-                "pembelian, rekomendasi produk, atau penawaran "
-                "khusus yang relevan."
-            ),
-            "negative": (
-                "Pertahankan interaksi dan pengalaman transaksi "
-                "yang positif."
-            )
-        },
-
-        "ordercount": {
-            "positive": (
-                "Berikan program pembelian berulang, voucher, "
-                "atau penghargaan bagi pelanggan aktif."
-            ),
-            "negative": (
-                "Pertahankan pola pembelian melalui program "
-                "loyalitas dan penawaran yang relevan."
-            )
-        },
-
-        "cashbackamount": {
-            "positive": (
-                "Evaluasi efektivitas cashback dan berikan "
-                "penawaran yang sesuai dengan kebutuhan pelanggan."
-            ),
-            "negative": (
-                "Pertahankan promosi yang memberikan nilai "
-                "tambah bagi pelanggan."
-            )
-        },
-
-        "preferredlogindevice": {
-            "positive": (
-                "Evaluasi kemudahan penggunaan perangkat dan "
-                "pastikan pengalaman akses pelanggan berjalan baik."
-            ),
-            "negative": (
-                "Pertahankan kenyamanan akses melalui perangkat "
-                "yang biasa digunakan pelanggan."
-            )
-        },
-
-        "preferredpaymentmode": {
-            "positive": (
-                "Evaluasi metode pembayaran yang tersedia dan "
-                "pastikan proses transaksi mudah serta aman."
-            ),
-            "negative": (
-                "Pertahankan pilihan metode pembayaran yang "
-                "sesuai dengan preferensi pelanggan."
-            )
-        },
-
-        "warehouseToHome": {
-            "positive": (
-                "Evaluasi waktu pengiriman, jangkauan layanan, "
-                "dan pengalaman pelanggan dalam menerima pesanan."
-            ),
-            "negative": (
-                "Pertahankan kualitas dan konsistensi layanan pengiriman."
-            )
-        },
-
-        "numberofaddress": {
-            "positive": (
-                "Pastikan pengelolaan alamat pengiriman mudah "
-                "digunakan dan tidak membingungkan pelanggan."
-            ),
-            "negative": (
-                "Pertahankan kemudahan pengelolaan alamat pelanggan."
-            )
-        },
-
-        "hourspendonapp": {
-            "positive": (
-                "Evaluasi pengalaman pengguna aplikasi dan "
-                "relevansi konten maupun produk yang ditampilkan."
-            ),
-            "negative": (
-                "Pertahankan pengalaman aplikasi yang nyaman "
-                "dan sesuai kebutuhan pelanggan."
-            )
-        },
-
-        "numberofdeviceregistered": {
-            "positive": (
-                "Evaluasi kemudahan akses akun pelanggan dan "
-                "pastikan pengalaman penggunaan tetap konsisten."
-            ),
-            "negative": (
-                "Pertahankan kemudahan akses akun pelanggan."
-            )
-        },
-
-        "couponused": {
-            "positive": (
-                "Evaluasi efektivitas kupon dan sesuaikan "
-                "penawaran dengan preferensi pelanggan."
-            ),
-            "negative": (
-                "Pertahankan promosi yang relevan dengan "
-                "kebiasaan pembelian pelanggan."
-            )
-        },
-
-        "orderamounthikefromlastyear": {
-            "positive": (
-                "Evaluasi perubahan nilai transaksi dan "
-                "pastikan penawaran produk sesuai kemampuan "
-                "serta kebutuhan pelanggan."
-            ),
-            "negative": (
-                "Pertahankan penawaran produk yang sesuai "
-                "dengan kebutuhan pelanggan."
-            )
-        },
-
-        "citytier": {
-            "positive": (
-                "Evaluasi kesesuaian layanan, ketersediaan "
-                "produk, dan pengalaman pengiriman berdasarkan "
-                "wilayah pelanggan."
-            ),
-            "negative": (
-                "Pertahankan kualitas layanan sesuai karakteristik "
-                "wilayah pelanggan."
-            )
-        },
-
-        "maritalstatus": {
-            "positive": (
-                "Gunakan informasi ini secara hati-hati dan "
-                "tidak menjadikannya dasar perlakuan diskriminatif. "
-                "Prioritaskan kebutuhan dan perilaku transaksi aktual."
-            ),
-            "negative": (
-                "Tidak diperlukan tindakan khusus berdasarkan "
-                "atribut ini. Fokus pada pengalaman dan kebutuhan pelanggan."
-            )
-        },
-
-        "gender": {
-            "positive": (
-                "Jangan menjadikan gender sebagai dasar perlakuan "
-                "diskriminatif. Gunakan faktor perilaku transaksi "
-                "dan kebutuhan pelanggan untuk menentukan strategi."
-            ),
-            "negative": (
-                "Tidak diperlukan tindakan khusus berdasarkan "
-                "atribut ini. Fokus pada kebutuhan pelanggan."
-            )
-        },
-
-        "preferedordercat": {
-            "positive": (
-                "Evaluasi kesesuaian kategori produk dengan "
-                "preferensi pelanggan dan berikan rekomendasi "
-                "produk yang relevan."
-            ),
-            "negative": (
-                "Pertahankan relevansi rekomendasi produk "
-                "berdasarkan kategori yang disukai pelanggan."
-            )
-        }
-    }
-
-    for key, value_recommendation in recommendations.items():
-
-        if key in feature_name:
-
-            return value_recommendation[direction]
-
-    return (
-        "Lakukan evaluasi lebih lanjut terhadap karakteristik "
-        "pelanggan dan sesuaikan pendekatan retensi berdasarkan "
-        "kebutuhan serta perilaku transaksinya."
+if not st.session_state.get("prediction_done", False):
+    st.warning(
+        "Hasil Prediction belum tersedia. "
+        "Silakan lakukan prediksi pelanggan terlebih dahulu."
     )
+    st.stop()
 
+final_model = st.session_state.get("final_model")
 
-# =========================================================
-# SUMBER DATA PREDIKSI
-# =========================================================
-
-prediction_result = st.session_state.get(
+latest_prediction = st.session_state.get(
     "latest_prediction"
 )
 
-shap_values = st.session_state.get(
-    "shap_global_values"
+if final_model is None:
+    st.error("Final model tidak ditemukan.")
+    st.stop()
+
+if latest_prediction is None:
+    st.error("Hasil prediksi pelanggan tidak ditemukan.")
+    st.stop()
+
+# =========================================================
+# 4. MENGAMBIL DATA HASIL PREDICTION
+# =========================================================
+
+customer_data = latest_prediction.get(
+    "customer_data"
 )
 
-shap_local_values = st.session_state.get(
-    "shap_local_values"
+predicted_class = latest_prediction.get(
+    "prediction"
 )
 
-shap_local_data = st.session_state.get(
-    "shap_local_data"
+prediction_label = latest_prediction.get(
+    "prediction_label"
 )
 
-# =========================================================
-# PILIH SUMBER DATA
-# =========================================================
-
-st.subheader("1. Pilih Sumber Data Pelanggan")
-
-source_options = [
-    "Data Testing",
-    "Prediksi Pelanggan Baru"
-]
-
-selected_source = st.radio(
-    "Sumber data analisis",
-    source_options,
-    horizontal=True
+churn_probability = latest_prediction.get(
+    "churn_probability"
 )
 
+not_churn_probability = latest_prediction.get(
+    "not_churn_probability"
+)
+
+if customer_data is None:
+    st.error("Data pelanggan dari halaman Prediction tidak ditemukan.")
+    st.stop()
+
+if predicted_class is None or churn_probability is None:
+    st.error("Informasi hasil prediksi tidak lengkap.")
+    st.stop()
+
+# Membentuk DataFrame satu pelanggan
+customer_df = pd.DataFrame([customer_data])
+
 # =========================================================
-# DATA PELANGGAN BARU
+# 5. MENGAMBIL KOMPONEN PIPELINE
 # =========================================================
 
-if selected_source == "Prediksi Pelanggan Baru":
-
-    if prediction_result is None:
-
-        st.warning(
-            "Belum ada hasil prediksi pelanggan baru. "
-            "Silakan lakukan prediksi pada halaman Prediction."
-        )
-
-        st.stop()
-
-    customer_data = prediction_result["customer_data"].copy()
-
-    customer_prediction = int(
-        prediction_result["prediction"]
+if not hasattr(final_model, "named_steps"):
+    st.error(
+        "Final model tidak memiliki struktur Pipeline."
     )
+    st.stop()
 
-    customer_probability = float(
-        prediction_result["churn_probability"]
+pipeline_steps = final_model.named_steps
+
+if "preprocessor" not in pipeline_steps:
+    st.error(
+        "Preprocessor tidak ditemukan dalam pipeline."
     )
+    st.stop()
 
-    # Mengambil SHAP Local jika tersedia
-    local_contribution = None
+if "xgb" not in pipeline_steps:
+    st.error(
+        "Model XGBoost tidak ditemukan dalam pipeline."
+    )
+    st.stop()
 
-    if shap_local_values is not None:
-
-        local_contribution = shap_local_values
-
-    else:
-
-        st.info(
-            "SHAP Local untuk pelanggan baru belum dihitung. "
-            "Rekomendasi akan menggunakan aturan berdasarkan "
-            "hasil prediksi dan probabilitas churn."
-        )
+preprocessor = pipeline_steps["preprocessor"]
+xgb_model = pipeline_steps["xgb"]
 
 # =========================================================
-# DATA TESTING
+# 6. HEADER HASIL PREDIKSI
 # =========================================================
 
-else:
-
-    X_test = st.session_state.get("X_test")
-    final_model = st.session_state.get("final_model")
-
-    if X_test is None or final_model is None:
-
-        st.warning(
-            "Data testing atau model belum tersedia."
-        )
-
-        st.stop()
-
-    selected_index = st.selectbox(
-        "Pilih pelanggan dari data testing",
-        options=list(range(len(X_test))),
-        format_func=lambda x: f"Pelanggan ke-{x + 1}"
-    )
-
-    customer_data = X_test.iloc[[selected_index]].copy()
-
-    customer_prediction = int(
-        final_model.predict(customer_data)[0]
-    )
-
-    customer_probability = float(
-        final_model.predict_proba(customer_data)[0, 1]
-    )
-
-    local_contribution = None
-
-# =========================================================
-# TAMPILKAN INFORMASI PELANGGAN
-# =========================================================
-
-st.divider()
-
-st.subheader("2. Hasil Identifikasi Pelanggan")
+st.subheader("1. Hasil Prediksi Pelanggan")
 
 col1, col2, col3 = st.columns(3)
 
 with col1:
-
     st.metric(
         "Prediksi Pelanggan",
-        "Churn" if customer_prediction == 1 else "Not Churn"
+        prediction_label
     )
 
 with col2:
-
     st.metric(
         "Probabilitas Churn",
-        f"{customer_probability * 100:.2f}%"
+        f"{churn_probability * 100:.2f}%"
     )
 
 with col3:
+    st.metric(
+        "Probabilitas Not Churn",
+        f"{not_churn_probability * 100:.2f}%"
+    )
 
-    if customer_probability >= 0.70:
-        risk_label = "Tinggi"
+if predicted_class == 1:
+    st.warning(
+        "Pelanggan diprediksi berpotensi melakukan churn. "
+        "Perlu dilakukan evaluasi faktor-faktor yang berkontribusi "
+        "terhadap prediksi tersebut."
+    )
+else:
+    st.success(
+        "Pelanggan diprediksi tidak berpotensi melakukan churn. "
+        "Strategi pemeliharaan hubungan pelanggan tetap dapat dilakukan."
+    )
 
-    elif customer_probability >= 0.40:
-        risk_label = "Sedang"
+st.divider()
 
-    else:
-        risk_label = "Rendah"
+# =========================================================
+# 7. KATEGORI RISIKO CHURN
+# =========================================================
 
+st.subheader("2. Kategori Risiko Churn")
+
+st.write("""
+Kategori risiko digunakan untuk membantu mengelompokkan
+pelanggan berdasarkan probabilitas churn yang dihasilkan model.
+Batas kategori berikut merupakan batas operasional awal
+dan bukan threshold yang telah divalidasi secara empiris.
+""")
+
+col1, col2 = st.columns(2)
+
+with col1:
+    low_threshold = st.slider(
+        "Batas risiko rendah (%)",
+        min_value=0,
+        max_value=90,
+        value=40,
+        step=5
+    )
+
+with col2:
+    high_threshold = st.slider(
+        "Batas risiko tinggi (%)",
+        min_value=10,
+        max_value=100,
+        value=70,
+        step=5
+    )
+
+if low_threshold >= high_threshold:
+    st.error(
+        "Batas risiko rendah harus lebih kecil daripada "
+        "batas risiko tinggi."
+    )
+    st.stop()
+
+low_limit = low_threshold / 100
+high_limit = high_threshold / 100
+
+if churn_probability < low_limit:
+    risk_category = "Rendah"
+    risk_description = (
+        "Probabilitas churn berada pada kategori rendah."
+    )
+
+elif churn_probability < high_limit:
+    risk_category = "Sedang"
+    risk_description = (
+        "Pelanggan perlu dipantau untuk mengantisipasi "
+        "kemungkinan churn."
+    )
+
+else:
+    risk_category = "Tinggi"
+    risk_description = (
+        "Pelanggan perlu mendapatkan perhatian lebih "
+        "dalam program retensi."
+    )
+
+col1, col2 = st.columns(2)
+
+with col1:
     st.metric(
         "Kategori Risiko",
-        risk_label
+        risk_category
     )
 
-if customer_prediction == 1:
+with col2:
+    st.metric(
+        "Probabilitas Churn",
+        f"{churn_probability * 100:.2f}%"
+    )
 
+st.info(risk_description)
+
+# =========================================================
+# 8. TRANSFORMASI DATA PELANGGAN
+# =========================================================
+
+st.divider()
+st.subheader("3. Analisis Faktor Penyebab Prediksi")
+
+st.write("""
+Sistem menghitung nilai SHAP untuk pelanggan yang dimasukkan
+pada halaman Prediction. Perhitungan menggunakan model final
+dan preprocessing yang sama dengan SHAP Global.
+""")
+
+if not st.session_state.get("shap_global_done", False):
     st.warning(
-        "Pelanggan diprediksi berpotensi melakukan churn."
+        "SHAP Global belum tersedia. Jalankan SHAP Global "
+        "terlebih dahulu agar urutan nama fitur konsisten."
+    )
+    st.stop()
+
+global_features = st.session_state.get(
+    "shap_global_features"
+)
+
+if global_features is None:
+    st.error("Nama fitur SHAP Global tidak ditemukan.")
+    st.stop()
+
+# =========================================================
+# 9. FUNGSI MENGHITUNG NILAI SHAP
+# =========================================================
+
+def calculate_local_shap(
+    customer_df,
+    preprocessor,
+    xgb_model,
+    feature_names
+):
+
+    # Transformasi pelanggan
+    transformed = preprocessor.transform(customer_df)
+
+    if sparse.issparse(transformed):
+        transformed = transformed.toarray()
+
+    transformed = np.asarray(
+        transformed,
+        dtype=float
     )
 
-else:
+    # Memastikan jumlah fitur sesuai
+    if transformed.shape[1] != len(feature_names):
+        raise ValueError(
+            "Jumlah fitur hasil preprocessing tidak sama "
+            "dengan fitur SHAP Global."
+        )
 
-    st.success(
-        "Pelanggan diprediksi tidak berpotensi melakukan churn."
+    # Tree Explainer
+    explainer = shap.TreeExplainer(xgb_model)
+
+    shap_result = explainer.shap_values(
+        transformed,
+        check_additivity=False
     )
 
-st.divider()
+    # Menangani format SHAP
+    if isinstance(shap_result, list):
+
+        if len(shap_result) > 1:
+            values = np.asarray(shap_result[1])
+        else:
+            values = np.asarray(shap_result[0])
+
+    else:
+        values = np.asarray(shap_result)
+
+    if values.ndim == 3:
+
+        if values.shape[-1] > 1:
+            values = values[:, :, 1]
+
+        elif values.shape[1] > 1:
+            values = values[:, 1, :]
+
+        else:
+            values = values[:, :, 0]
+
+    if values.ndim != 2:
+        raise ValueError(
+            "Format output SHAP tidak sesuai."
+        )
+
+    if values.shape[1] != len(feature_names):
+        raise ValueError(
+            "Dimensi nilai SHAP tidak sesuai dengan nama fitur."
+        )
+
+    local_values = values[0]
+
+    # Base value kelas positif
+    base_value = np.asarray(
+        explainer.expected_value
+    )
+
+    if base_value.ndim == 0:
+        base_value = float(base_value)
+
+    elif base_value.size == 1:
+        base_value = float(
+            base_value.reshape(-1)[0]
+        )
+
+    elif base_value.size == 2:
+        base_value = float(
+            base_value.reshape(-1)[1]
+        )
+
+    else:
+        raise ValueError(
+            "Format expected_value tidak dikenali."
+        )
+
+    return transformed, local_values, base_value
+
 
 # =========================================================
-# STRATEGI BERDASARKAN PROBABILITAS
+# 10. MENJALANKAN ANALISIS SHAP RETENTION
 # =========================================================
 
-st.subheader("3. Strategi Berdasarkan Tingkat Risiko")
-
-if customer_probability >= 0.70:
-
-    strategy_priority = "Prioritas Tinggi"
-
-    general_recommendations = [
-        "Hubungi pelanggan untuk memahami kendala atau kebutuhan yang belum terpenuhi.",
-        "Lakukan tindak lanjut terhadap keluhan pelanggan jika ada.",
-        "Berikan penawaran retensi yang relevan dan terukur.",
-        "Pantau perubahan aktivitas transaksi pelanggan."
-    ]
-
-elif customer_probability >= 0.40:
-
-    strategy_priority = "Prioritas Menengah"
-
-    general_recommendations = [
-        "Lakukan komunikasi berkala dengan pelanggan.",
-        "Berikan rekomendasi produk sesuai preferensi.",
-        "Tawarkan program loyalitas atau promosi yang relevan.",
-        "Pantau aktivitas pembelian pelanggan."
-    ]
-
-else:
-
-    strategy_priority = "Pemeliharaan Pelanggan"
-
-    general_recommendations = [
-        "Pertahankan kualitas layanan dan pengalaman pelanggan.",
-        "Berikan program loyalitas untuk mempertahankan hubungan.",
-        "Lakukan pemantauan perilaku transaksi secara berkala."
-    ]
-
-st.markdown(f"**Prioritas Penanganan: {strategy_priority}**")
-
-for recommendation in general_recommendations:
-
-    st.markdown(f"- {recommendation}")
-
-st.divider()
-
-# =========================================================
-# ANALISIS SHAP LOCAL
-# =========================================================
-
-st.subheader("4. Faktor yang Mempengaruhi Prediksi")
-
-# Untuk data testing, hitung SHAP Local jika belum tersedia.
-if selected_source == "Data Testing":
+if st.button(
+    "🚀 Analisis Faktor dan Rekomendasi Retensi",
+    type="primary",
+    use_container_width=True
+):
 
     try:
 
-        final_model = st.session_state["final_model"]
+        with st.spinner(
+            "Sedang menganalisis faktor churn pelanggan..."
+        ):
 
-        pipeline_steps = final_model.named_steps
-
-        xgb_model = None
-        preprocessor = None
-
-        from xgboost import XGBClassifier
-        from scipy import sparse
-
-        for step_name, step_model in pipeline_steps.items():
-
-            if isinstance(step_model, XGBClassifier):
-                xgb_model = step_model
-                break
-
-            if hasattr(step_model, "transform"):
-                preprocessor = step_model
-
-        if xgb_model is None or preprocessor is None:
-
-            raise ValueError(
-                "Komponen XGBoost atau preprocessor tidak ditemukan."
+            transformed, local_values, base_value = (
+                calculate_local_shap(
+                    customer_df,
+                    preprocessor,
+                    xgb_model,
+                    list(global_features)
+                )
             )
 
-        X_transformed = preprocessor.transform(customer_data)
+            # Data hasil preprocessing
+            transformed_values = transformed[0]
 
-        if sparse.issparse(X_transformed):
-            X_transformed = X_transformed.toarray()
+            # Tabel kontribusi
+            contribution_df = pd.DataFrame({
+                "Feature": list(global_features),
+                "Feature Value": transformed_values,
+                "SHAP Value": local_values
+            })
 
-        try:
+            contribution_df["Absolute SHAP"] = np.abs(
+                contribution_df["SHAP Value"]
+            )
 
-            feature_names = preprocessor.get_feature_names_out()
+            contribution_df["Direction"] = np.where(
+                contribution_df["SHAP Value"] > 0,
+                "Mendorong Churn",
+                np.where(
+                    contribution_df["SHAP Value"] < 0,
+                    "Menjauhi Churn",
+                    "Tidak Berpengaruh"
+                )
+            )
 
-            feature_names = [
-                str(name).split("__", 1)[-1]
-                for name in feature_names
-            ]
+            contribution_df = contribution_df.sort_values(
+                by="Absolute SHAP",
+                ascending=False
+            ).reset_index(drop=True)
 
-        except Exception:
+            # Menyimpan hasil
+            st.session_state["retention_shap_values"] = (
+                local_values
+            )
 
-            feature_names = [
-                f"Feature_{i+1}"
-                for i in range(X_transformed.shape[1])
-            ]
+            st.session_state["retention_shap_features"] = (
+                list(global_features)
+            )
 
-        X_local = pd.DataFrame(
-            X_transformed,
-            columns=feature_names
+            st.session_state["retention_shap_base_value"] = (
+                base_value
+            )
+
+            st.session_state["retention_contribution"] = (
+                contribution_df
+            )
+
+            st.session_state["retention_risk_category"] = (
+                risk_category
+            )
+
+            st.session_state["retention_churn_probability"] = (
+                churn_probability
+            )
+
+            st.session_state["retention_prediction"] = (
+                prediction_label
+            )
+
+            st.session_state["retention_done"] = True
+
+        st.success(
+            "Analisis faktor churn berhasil dilakukan!"
         )
-
-        explainer = shap.TreeExplainer(xgb_model)
-
-        values = explainer.shap_values(X_local)
-
-        if isinstance(values, list):
-            values = values[1]
-
-        values = np.asarray(values)
-
-        if values.ndim == 3:
-
-            if values.shape[-1] == 2:
-                values = values[:, :, 1]
-
-            elif values.shape[1] == 2:
-                values = values[:, 1, :]
-
-        local_contribution = values[0]
-
-        shap_df = pd.DataFrame({
-            "Feature": feature_names,
-            "SHAP Value": local_contribution
-        })
-
-        shap_df["Absolute SHAP"] = np.abs(
-            shap_df["SHAP Value"]
-        )
-
-        shap_df = shap_df.sort_values(
-            "Absolute SHAP",
-            ascending=False
-        ).reset_index(drop=True)
 
     except Exception as e:
 
+        st.session_state["retention_done"] = False
+
         st.error(
-            f"Tidak dapat menghitung SHAP Local: {e}"
+            f"Terjadi kesalahan saat analisis SHAP: {e}"
         )
 
-        shap_df = pd.DataFrame()
+# =========================================================
+# 11. MENAMPILKAN HASIL ANALISIS RETENTION
+# =========================================================
 
-# Untuk prediksi pelanggan baru, gunakan SHAP Local
-# yang disimpan dari halaman Prediction jika tersedia.
-elif local_contribution is not None:
+if st.session_state.get("retention_done", False):
 
-    shap_df = pd.DataFrame({
-        "Feature": [
-            f"Feature_{i+1}"
-            for i in range(len(local_contribution))
-        ],
-        "SHAP Value": local_contribution
-    })
-
-    shap_df["Absolute SHAP"] = np.abs(
-        shap_df["SHAP Value"]
+    contribution_df = st.session_state.get(
+        "retention_contribution"
     )
 
-    shap_df = shap_df.sort_values(
-        "Absolute SHAP",
-        ascending=False
-    ).reset_index(drop=True)
+    if contribution_df is None:
+        st.warning(
+            "Hasil analisis retensi tidak ditemukan."
+        )
+        st.stop()
 
-else:
-
-    shap_df = pd.DataFrame()
-
-# =========================================================
-# REKOMENDASI BERDASARKAN SHAP
-# =========================================================
-
-if not shap_df.empty:
+    st.divider()
+    st.subheader("4. Faktor yang Berkontribusi terhadap Churn")
 
     st.write("""
-    Berikut fitur yang memiliki kontribusi terbesar terhadap
-    prediksi model untuk pelanggan yang dipilih.
+    Tabel berikut menunjukkan kontribusi masing-masing fitur
+    terhadap output model untuk pelanggan yang dianalisis.
+    """)
+    
+    st.dataframe(
+        contribution_df.style.format({
+            "Feature Value": "{:.4f}",
+            "SHAP Value": "{:.6f}",
+            "Absolute SHAP": "{:.6f}"
+        }),
+        use_container_width=True,
+        hide_index=True
+    )
+
+    # =====================================================
+    # 12. VISUALISASI SHAP LOCAL
+    # =====================================================
+
+    st.divider()
+    st.subheader("5. Visualisasi Kontribusi Fitur")
+
+    positive_df = contribution_df[
+        contribution_df["SHAP Value"] > 0
+    ].head(10)
+
+    negative_df = contribution_df[
+        contribution_df["SHAP Value"] < 0
+    ].head(10)
+
+    if len(positive_df) > 0:
+
+        st.markdown("**Fitur yang mendorong output ke arah Churn**")
+
+        fig, ax = plt.subplots(figsize=(9, 5))
+
+        plot_df = positive_df.sort_values(
+            "SHAP Value",
+            ascending=True
+        )
+
+        ax.barh(
+            plot_df["Feature"],
+            plot_df["SHAP Value"]
+        )
+
+        ax.set_xlabel("SHAP Value")
+        ax.set_title(
+            "Faktor Pendorong Churn",
+            fontweight="bold"
+        )
+
+        ax.grid(axis="x", alpha=0.3)
+        plt.tight_layout()
+
+        st.pyplot(fig)
+        plt.close(fig)
+
+    else:
+        st.info(
+            "Tidak terdapat kontribusi SHAP positif "
+            "pada pelanggan yang dianalisis."
+        )
+
+    if len(negative_df) > 0:
+
+        st.markdown("**Fitur yang mendorong output menjauhi Churn**")
+
+        fig, ax = plt.subplots(figsize=(9, 5))
+
+        plot_df = negative_df.sort_values(
+            "SHAP Value",
+            ascending=True
+        )
+
+        ax.barh(
+            plot_df["Feature"],
+            plot_df["SHAP Value"]
+        )
+
+        ax.set_xlabel("SHAP Value")
+        ax.set_title(
+            "Faktor yang Menjauhi Churn",
+            fontweight="bold"
+        )
+
+        ax.grid(axis="x", alpha=0.3)
+        plt.tight_layout()
+
+        st.pyplot(fig)
+        plt.close(fig)
+
+    # =====================================================
+    # 13. FUNGSI REKOMENDASI RETENSI
+    # =====================================================
+
+    def normalize_feature_name(name):
+
+        return (
+            str(name)
+            .lower()
+            .replace(" ", "")
+            .replace("_", "")
+            .replace("-", "")
+            .replace("num__", "")
+            .replace("cat__", "")
+        )
+
+    def get_retention_recommendation(feature_name):
+
+        name = normalize_feature_name(feature_name)
+
+        recommendations = {
+
+            "satisfaction": (
+                "Lakukan evaluasi kepuasan pelanggan melalui "
+                "survei atau komunikasi langsung. Identifikasi "
+                "aspek layanan yang perlu diperbaiki."
+            ),
+
+            "complain": (
+                "Tinjau riwayat keluhan pelanggan dan pastikan "
+                "setiap keluhan memperoleh tindak lanjut yang jelas."
+            ),
+
+            "daysincelastorder": (
+                "Lakukan pendekatan kepada pelanggan yang sudah "
+                "lama tidak melakukan transaksi. Pertimbangkan "
+                "pengingat produk atau penawaran yang relevan."
+            ),
+
+            "tenure": (
+                "Evaluasi tahap hubungan pelanggan dengan layanan. "
+                "Pelanggan baru dapat diberikan pendampingan awal, "
+                "sedangkan pelanggan lama dapat dipertahankan "
+                "melalui program loyalitas."
+            ),
+
+            "warehousetohome": (
+                "Evaluasi pengalaman pengiriman, terutama jarak, "
+                "waktu pengiriman, dan ketepatan pesanan."
+            ),
+
+            "preferredpaymentmode": (
+                "Tinjau metode pembayaran yang tersedia dan "
+                "pastikan pilihan pembayaran sesuai kebutuhan pelanggan."
+            ),
+
+            "preferredlogindevice": (
+                "Evaluasi pengalaman penggunaan aplikasi atau "
+                "perangkat pelanggan. Pastikan proses akses dan "
+                "transaksi berjalan dengan mudah."
+            ),
+
+            "ordercount": (
+                "Tinjau perubahan frekuensi transaksi pelanggan. "
+                "Pertimbangkan program pembelian ulang atau "
+                "penawaran produk yang relevan."
+            ),
+
+            "couponused": (
+                "Evaluasi penggunaan kupon dan efektivitas "
+                "promosi. Berikan penawaran yang relevan "
+                "dengan pola transaksi pelanggan."
+            ),
+
+            "cashbackamount": (
+                "Tinjau kesesuaian program cashback dengan "
+                "kebutuhan dan pola transaksi pelanggan."
+            ),
+
+            "preferedordercat": (
+                "Tinjau kategori produk yang diminati pelanggan "
+                "dan berikan rekomendasi produk yang relevan."
+            ),
+
+            "preferredordercat": (
+                "Tinjau kategori produk yang diminati pelanggan "
+                "dan berikan rekomendasi produk yang relevan."
+            ),
+
+            "hourspendonapp": (
+                "Evaluasi pengalaman pelanggan saat menggunakan "
+                "aplikasi, termasuk kemudahan navigasi dan proses "
+                "pencarian produk."
+            ),
+
+            "numberofaddress": (
+                "Tinjau kemudahan pengelolaan alamat pengiriman "
+                "dan proses checkout pelanggan."
+            ),
+
+            "numberofdeviceregistered": (
+                "Evaluasi pengalaman penggunaan perangkat yang "
+                "terhubung dengan akun pelanggan."
+            ),
+
+            "orderamounthikefromlastyear": (
+                "Evaluasi perubahan nilai transaksi pelanggan "
+                "dan kesesuaian penawaran dengan kebutuhan belanja."
+            ),
+
+            "citytier": (
+                "Evaluasi kesesuaian layanan dan pengalaman "
+                "pengiriman berdasarkan kondisi wilayah pelanggan."
+            )
+        }
+
+        for key, recommendation in recommendations.items():
+
+            if key in name:
+                return recommendation
+
+        return (
+            "Lakukan evaluasi lebih lanjut terhadap fitur ini "
+            "bersama informasi transaksi dan interaksi pelanggan. "
+            "Tentukan tindakan retensi berdasarkan kondisi pelanggan "
+            "yang telah diverifikasi."
+        )
+
+    # =====================================================
+    # 14. MENYUSUN REKOMENDASI BERDASARKAN SHAP
+    # =====================================================
+
+    st.divider()
+    st.subheader("6. Rekomendasi Strategi Retensi")
+
+    st.write("""
+    Rekomendasi berikut disusun dengan memprioritaskan fitur
+    yang memiliki kontribusi positif terhadap output Churn.
+    Rekomendasi merupakan usulan tindakan yang perlu
+    disesuaikan dengan kondisi pelanggan sebenarnya.
     """)
 
-    top_features = shap_df.head(5)
+    positive_features = contribution_df[
+        contribution_df["SHAP Value"] > 0
+    ].copy()
 
-    for _, row in top_features.iterrows():
+    positive_features = positive_features.sort_values(
+        by="SHAP Value",
+        ascending=False
+    )
 
-        direction = (
-            "positive"
-            if row["SHAP Value"] > 0
-            else "negative"
+    if len(positive_features) > 0:
+
+        top_positive = positive_features.head(5)
+
+        for index, row in top_positive.iterrows():
+
+            with st.expander(
+                f"{row['Feature']} | SHAP: {row['SHAP Value']:.6f}",
+                expanded=(index == top_positive.index[0])
+            ):
+
+                st.markdown(
+                    "**Kontribusi terhadap model:** "
+                    "Mendorong output prediksi ke arah Churn."
+                )
+
+                st.markdown(
+                    "**Rekomendasi tindakan:** "
+                    + get_retention_recommendation(row["Feature"])
+                )
+
+    else:
+
+        st.success(
+            "Tidak ditemukan kontribusi SHAP positif pada "
+            "pelanggan ini. Pertahankan kualitas layanan dan "
+            "pantau perubahan perilaku pelanggan."
         )
 
-        recommendation = get_shap_retention_recommendation(
-            row["Feature"],
-            None,
-            direction
-        )
+    # =====================================================
+    # 15. PRIORITAS TINDAKAN RETENSI
+    # =====================================================
 
-        st.markdown(f"""
-        **{row['Feature']}**
+    st.divider()
+    st.subheader("7. Prioritas Tindakan Retensi")
 
-        - Nilai SHAP: `{row['SHAP Value']:.6f}`
-        - Arah kontribusi: {
-            "Mendorong Churn"
-            if row["SHAP Value"] > 0
-            else "Menjauhi Churn"
-        }
-        - Rekomendasi: {recommendation}
+    if risk_category == "Tinggi":
+
+        st.markdown("""
+        **Prioritas: Tinggi**
+
+        - Lakukan tindak lanjut kepada pelanggan secara langsung.
+        - Evaluasi keluhan dan pengalaman transaksi.
+        - Tawarkan solusi yang relevan dengan kebutuhan pelanggan.
+        - Pantau respons pelanggan setelah tindakan dilakukan.
         """)
 
-    # Grafik kontribusi SHAP
-    st.markdown("#### Visualisasi Faktor Utama")
+    elif risk_category == "Sedang":
 
-    top_plot = shap_df.head(10).sort_values(
-        "SHAP Value"
+        st.markdown("""
+        **Prioritas: Menengah**
+
+        - Pantau perubahan aktivitas transaksi pelanggan.
+        - Lakukan komunikasi dan evaluasi kepuasan.
+        - Berikan penawaran yang sesuai dengan preferensi pelanggan.
+        - Evaluasi kembali kondisi pelanggan secara berkala.
+        """)
+
+    else:
+
+        st.markdown("""
+        **Prioritas: Pemeliharaan**
+
+        - Pertahankan kualitas pelayanan.
+        - Berikan informasi produk atau promosi yang relevan.
+        - Jaga hubungan baik dengan pelanggan.
+        - Pantau perubahan perilaku transaksi.
+        """)
+
+    # =====================================================
+    # 16. MENYIMPAN RINGKASAN RETENTION
+    # =====================================================
+
+    retention_summary = {
+        "prediction": prediction_label,
+        "churn_probability": churn_probability,
+        "risk_category": risk_category,
+        "top_positive_features": (
+            positive_features.head(5)["Feature"].tolist()
+        ),
+        "recommendation_count": min(
+            len(positive_features),
+            5
+        )
+    }
+
+    st.session_state["retention_summary"] = (
+        retention_summary
     )
 
-    fig, ax = plt.subplots(figsize=(9, 5))
+    # =====================================================
+    # 17. DOWNLOAD HASIL RETENTION
+    # =====================================================
 
-    ax.barh(
-        top_plot["Feature"],
-        top_plot["SHAP Value"]
+    st.divider()
+    st.subheader("8. Download Hasil Analisis Retensi")
+
+    retention_export = contribution_df.copy()
+
+    csv = retention_export.to_csv(
+        index=False
+    ).encode("utf-8")
+
+    st.download_button(
+        label="📥 Download Analisis Retensi (CSV)",
+        data=csv,
+        file_name="hasil_analisis_retention.csv",
+        mime="text/csv",
+        use_container_width=True
     )
 
-    ax.axvline(
-        0,
-        linestyle="--",
-        linewidth=1
-    )
+    # =====================================================
+    # 18. RINGKASAN HASIL
+    # =====================================================
 
-    ax.set_title(
-        "SHAP Local - Faktor yang Memengaruhi Prediksi"
-    )
+    st.divider()
+    st.subheader("9. Ringkasan Strategi Retensi")
 
-    ax.set_xlabel("SHAP Value")
-    ax.set_ylabel("Fitur")
+    st.markdown(f"""
+    Berdasarkan hasil prediksi, pelanggan dikategorikan
+    memiliki risiko churn **{risk_category}** dengan
+    probabilitas sebesar **{churn_probability * 100:.2f}%**.
 
-    ax.grid(
-        axis="x",
-        alpha=0.3
-    )
+    Analisis SHAP digunakan untuk mengidentifikasi fitur yang
+    mendorong output model ke arah churn. Fitur-fitur tersebut
+    menjadi dasar dalam menyusun rekomendasi tindakan retensi.
 
-    plt.tight_layout()
+    Rekomendasi yang dihasilkan dapat digunakan sebagai bahan
+    pertimbangan dalam menentukan pendekatan retensi pelanggan.
+    """)
 
-    st.pyplot(fig)
-    plt.close(fig)
+    st.caption("""
+    Catatan metodologi:
+
+    1. Nilai SHAP menunjukkan kontribusi fitur terhadap raw output
+       model, bukan probabilitas secara langsung.
+    2. Kontribusi SHAP tidak membuktikan hubungan sebab-akibat.
+    3. Kategori risiko merupakan pengelompokan operasional
+       berdasarkan probabilitas prediksi.
+    4. Rekomendasi perlu diverifikasi dengan kondisi pelanggan
+       sebelum diterapkan.
+    """)
 
 else:
 
     st.info(
-        "Analisis SHAP Local belum tersedia untuk pelanggan ini."
+        "Analisis Retention belum tersedia. "
+        "Klik tombol 'Analisis Faktor dan Rekomendasi Retensi' "
+        "untuk memulai."
     )
 
 # =========================================================
-# RENCANA AKSI RETENSI
-# =========================================================
-
-st.divider()
-
-st.subheader("5. Rencana Aksi Retensi")
-
-action_df = pd.DataFrame({
-    "Tahapan": [
-        "Identifikasi",
-        "Pendekatan",
-        "Tindakan",
-        "Monitoring"
-    ],
-    "Aktivitas": [
-        "Mengidentifikasi pelanggan berdasarkan hasil prediksi churn.",
-        "Menghubungi pelanggan untuk mengetahui kebutuhan dan kendala.",
-        "Memberikan solusi atau penawaran yang sesuai.",
-        "Memantau perubahan aktivitas dan transaksi pelanggan."
-    ],
-    "Tujuan": [
-        "Menentukan pelanggan yang membutuhkan perhatian.",
-        "Memahami faktor yang berpotensi menyebabkan churn.",
-        "Mempertahankan hubungan dengan pelanggan.",
-        "Mengevaluasi hasil tindakan retensi."
-    ]
-})
-
-st.dataframe(
-    action_df,
-    use_container_width=True,
-    hide_index=True
-)
-
-# =========================================================
-# DOWNLOAD REKOMENDASI
-# =========================================================
-
-st.divider()
-
-st.subheader("6. Download Rekomendasi Retensi")
-
-download_df = customer_data.copy()
-
-download_df["Prediksi"] = (
-    "Churn" if customer_prediction == 1 else "Not Churn"
-)
-
-download_df["Probabilitas Churn"] = customer_probability
-
-download_df["Kategori Risiko"] = risk_label
-
-csv = download_df.to_csv(
-    index=False
-).encode("utf-8")
-
-st.download_button(
-    label="📥 Download Data dan Hasil Retensi",
-    data=csv,
-    file_name="customer_retention_strategy.csv",
-    mime="text/csv",
-    use_container_width=True
-)
-
-# =========================================================
-# KESIMPULAN
-# =========================================================
-
-st.divider()
-
-st.subheader("7. Kesimpulan")
-
-st.markdown(f"""
-Berdasarkan hasil prediksi model XGBoost, pelanggan yang dianalisis
-memiliki status **{"Churn" if customer_prediction == 1 else "Not Churn"}**
-dengan probabilitas churn sebesar
-**{customer_probability * 100:.2f}%**.
-
-Kategori risiko pelanggan adalah **{risk_label}** dengan
-prioritas penanganan **{strategy_priority}**.
-
-Hasil interpretasi SHAP dapat digunakan untuk membantu
-memahami faktor yang berkontribusi terhadap prediksi model.
-Rekomendasi retensi selanjutnya perlu disesuaikan dengan
-kebutuhan, karakteristik, dan kondisi pelanggan.
-""")
-
-st.caption("""
-Catatan: Kategori risiko merupakan pengelompokan operasional
-berdasarkan ambang probabilitas yang ditetapkan pada aplikasi,
-bukan kategori risiko yang telah divalidasi secara empiris.
-Rekomendasi merupakan usulan tindakan, bukan jaminan
-bahwa pelanggan tidak akan melakukan churn.
-""")
-
-# =========================================================
-# FOOTER
+# 19. FOOTER
 # =========================================================
 
 st.divider()

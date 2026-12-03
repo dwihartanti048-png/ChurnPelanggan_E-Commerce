@@ -3,6 +3,7 @@ import streamlit as st
 import pandas as pd
 import numpy as np
 import matplotlib.pyplot as plt
+
 from sklearn.metrics import (
     accuracy_score,
     precision_score,
@@ -15,7 +16,7 @@ from sklearn.metrics import (
 )
 
 # =========================================================
-# KONFIGURASI HALAMAN
+# 1. KONFIGURASI HALAMAN
 # =========================================================
 
 st.set_page_config(
@@ -25,7 +26,7 @@ st.set_page_config(
 )
 
 # =========================================================
-# HEADER
+# 2. HEADER
 # =========================================================
 
 st.markdown("""
@@ -51,7 +52,7 @@ st.write(
 )
 
 # =========================================================
-# CEK STATUS TRAINING DAN DATA TESTING
+# 3. CEK STATUS TRAINING DAN DATA TESTING
 # =========================================================
 
 if not st.session_state.get("training_done", False):
@@ -68,7 +69,7 @@ if not st.session_state.get("split_done", False):
     st.stop()
 
 # =========================================================
-# AMBIL MODEL DAN DATA TESTING
+# 4. AMBIL MODEL DAN DATA TESTING
 # =========================================================
 
 final_model = st.session_state.get("final_model")
@@ -76,19 +77,40 @@ X_test = st.session_state.get("X_test")
 y_test = st.session_state.get("y_test")
 
 if final_model is None:
-    st.error("Final model tidak ditemukan. Silakan ulangi proses Training.")
+    st.error(
+        "Final model tidak ditemukan. Silakan ulangi proses Training."
+    )
     st.stop()
 
 if X_test is None or y_test is None:
-    st.error("Data testing tidak ditemukan. Silakan ulangi Train-Test Split.")
+    st.error(
+        "Data testing tidak ditemukan. Silakan ulangi Train-Test Split."
+    )
     st.stop()
 
 if len(X_test) == 0 or len(y_test) == 0:
     st.error("Data testing kosong.")
     st.stop()
 
+if len(X_test) != len(y_test):
+    st.error(
+        "Jumlah data X_test dan y_test tidak sama. "
+        "Periksa kembali proses Train-Test Split."
+    )
+    st.stop()
+
+# Memastikan target memiliki dua kelas
+y_test_array = np.asarray(y_test).ravel()
+
+if not set(np.unique(y_test_array)).issubset({0, 1}):
+    st.error(
+        "Target Churn harus menggunakan label 0 dan 1. "
+        "Pastikan preprocessing target sudah benar."
+    )
+    st.stop()
+
 # =========================================================
-# INFORMASI DATA TESTING
+# 5. INFORMASI DATA TESTING
 # =========================================================
 
 st.subheader("1. Informasi Data Testing")
@@ -96,28 +118,34 @@ st.subheader("1. Informasi Data Testing")
 col1, col2, col3 = st.columns(3)
 
 with col1:
-    st.metric("Jumlah Data Testing", f"{len(X_test):,}")
+    st.metric(
+        "Jumlah Data Testing",
+        f"{len(X_test):,}"
+    )
 
 with col2:
-    st.metric("Jumlah Fitur", X_test.shape[1])
+    st.metric(
+        "Jumlah Fitur",
+        X_test.shape[1]
+    )
 
 with col3:
     st.metric(
         "Jumlah Kelas",
-        len(np.unique(y_test))
+        len(np.unique(y_test_array))
     )
 
 st.divider()
 
 # =========================================================
-# PROSES EVALUASI
+# 6. PROSES EVALUASI MODEL
 # =========================================================
 
 st.subheader("2. Proses Evaluasi Model")
 
 st.write(
-    "Klik tombol berikut untuk menjalankan prediksi dan "
-    "menghitung metrik evaluasi menggunakan data testing."
+    "Evaluasi dilakukan menggunakan model hasil Training "
+    "dan data testing yang tidak digunakan dalam proses pelatihan."
 )
 
 if st.button(
@@ -129,57 +157,105 @@ if st.button(
     try:
         with st.spinner("Sedang melakukan evaluasi model..."):
 
-            # Prediksi kelas
+            # -------------------------------------------------
+            # PREDIKSI KELAS
+            # -------------------------------------------------
+
             y_pred = final_model.predict(X_test)
+            y_pred = np.asarray(y_pred).ravel()
 
-            # Prediksi probabilitas
-            y_prob = final_model.predict_proba(X_test)[:, 1]
+            # -------------------------------------------------
+            # PREDIKSI PROBABILITAS
+            # -------------------------------------------------
 
-            # Menghitung metrik evaluasi
-            accuracy = accuracy_score(y_test, y_pred)
+            if not hasattr(final_model, "predict_proba"):
+                raise ValueError(
+                    "Model tidak memiliki fungsi predict_proba()."
+                )
+
+            y_probability = final_model.predict_proba(X_test)
+
+            # Menentukan posisi kelas positif (Churn = 1)
+            model_classes = np.asarray(final_model.classes_)
+
+            if 1 not in model_classes:
+                raise ValueError(
+                    "Kelas positif Churn (1) tidak ditemukan pada model."
+                )
+
+            churn_index = np.where(model_classes == 1)[0][0]
+
+            y_prob = y_probability[:, churn_index]
+
+            # -------------------------------------------------
+            # METRIK EVALUASI
+            # -------------------------------------------------
+
+            accuracy = accuracy_score(
+                y_test_array,
+                y_pred
+            )
 
             precision = precision_score(
-                y_test,
+                y_test_array,
                 y_pred,
+                pos_label=1,
                 zero_division=0
             )
 
             recall = recall_score(
-                y_test,
+                y_test_array,
                 y_pred,
+                pos_label=1,
                 zero_division=0
             )
 
             f1 = f1_score(
-                y_test,
+                y_test_array,
                 y_pred,
+                pos_label=1,
                 zero_division=0
             )
 
-            # ROC-AUC hanya dapat dihitung jika kedua kelas
-            # tersedia dalam data testing
-            if len(np.unique(y_test)) == 2:
-                roc_auc = roc_auc_score(y_test, y_prob)
+            # -------------------------------------------------
+            # ROC-AUC DAN ROC CURVE
+            # -------------------------------------------------
 
-                fpr, tpr, thresholds = roc_curve(
-                    y_test,
+            if len(np.unique(y_test_array)) == 2:
+
+                roc_auc = roc_auc_score(
+                    y_test_array,
                     y_prob
                 )
+
+                fpr, tpr, thresholds = roc_curve(
+                    y_test_array,
+                    y_prob,
+                    pos_label=1
+                )
+
             else:
                 roc_auc = np.nan
                 fpr = None
                 tpr = None
+                thresholds = None
 
-            # Confusion Matrix
+            # -------------------------------------------------
+            # CONFUSION MATRIX
+            # -------------------------------------------------
+
             cm = confusion_matrix(
-                y_test,
+                y_test_array,
                 y_pred,
                 labels=[0, 1]
             )
 
-            # Classification Report
+            # -------------------------------------------------
+            # CLASSIFICATION REPORT
+            # -------------------------------------------------
+
             report = classification_report(
-                y_test,
+                y_test_array,
                 y_pred,
                 labels=[0, 1],
                 target_names=["Not Churn", "Churn"],
@@ -187,7 +263,30 @@ if st.button(
                 zero_division=0
             )
 
-            # Menyimpan hasil evaluasi
+            # -------------------------------------------------
+            # HASIL PREDIKSI DATA TESTING
+            # -------------------------------------------------
+
+            hasil_prediksi = pd.DataFrame({
+                "Actual Churn": y_test_array,
+                "Predicted Churn": y_pred,
+                "Probability Churn": y_prob
+            })
+
+            hasil_prediksi["Actual Label"] = (
+                hasil_prediksi["Actual Churn"]
+                .map({0: "Not Churn", 1: "Churn"})
+            )
+
+            hasil_prediksi["Predicted Label"] = (
+                hasil_prediksi["Predicted Churn"]
+                .map({0: "Not Churn", 1: "Churn"})
+            )
+
+            # -------------------------------------------------
+            # MENYIMPAN HASIL KE SESSION STATE
+            # -------------------------------------------------
+
             st.session_state["evaluation_results"] = {
                 "accuracy": accuracy,
                 "precision": precision,
@@ -199,7 +298,9 @@ if st.button(
                 "y_pred": y_pred,
                 "y_prob": y_prob,
                 "fpr": fpr,
-                "tpr": tpr
+                "tpr": tpr,
+                "thresholds": thresholds,
+                "hasil_prediksi": hasil_prediksi
             }
 
             st.session_state["evaluation_done"] = True
@@ -207,15 +308,23 @@ if st.button(
         st.success("Evaluasi model berhasil dilakukan!")
 
     except Exception as e:
+        st.session_state["evaluation_done"] = False
         st.error(f"Terjadi kesalahan saat evaluasi: {e}")
 
 # =========================================================
-# MENAMPILKAN HASIL EVALUASI
+# 7. MENAMPILKAN HASIL EVALUASI
 # =========================================================
 
 if st.session_state.get("evaluation_done", False):
 
-    results = st.session_state["evaluation_results"]
+    results = st.session_state.get("evaluation_results")
+
+    if results is None:
+        st.warning(
+            "Hasil evaluasi tidak ditemukan. "
+            "Silakan jalankan evaluasi kembali."
+        )
+        st.stop()
 
     accuracy = results["accuracy"]
     precision = results["precision"]
@@ -226,9 +335,9 @@ if st.session_state.get("evaluation_done", False):
 
     st.divider()
 
-    # -----------------------------------------------------
-    # 3. METRIK EVALUASI
-    # -----------------------------------------------------
+    # =====================================================
+    # 8. METRIK EVALUASI
+    # =====================================================
 
     st.subheader("3. Hasil Metrik Evaluasi")
 
@@ -265,13 +374,14 @@ if st.session_state.get("evaluation_done", False):
         )
 
     st.caption(
-        "Seluruh metrik dihitung berdasarkan data testing "
-        "yang tidak digunakan dalam proses pelatihan model."
+        "Seluruh metrik dihitung berdasarkan data testing asli "
+        "yang tidak digunakan dalam proses pelatihan model. "
+        "Kelas positif yang dievaluasi adalah Churn (1)."
     )
 
-    # -----------------------------------------------------
-    # 4. CONFUSION MATRIX
-    # -----------------------------------------------------
+    # =====================================================
+    # 9. CONFUSION MATRIX
+    # =====================================================
 
     st.divider()
     st.subheader("4. Confusion Matrix")
@@ -304,7 +414,6 @@ if st.session_state.get("evaluation_done", False):
     ax.set_xticklabels(["Not Churn", "Churn"])
     ax.set_yticklabels(["Not Churn", "Churn"])
 
-    # Menampilkan angka pada setiap kotak
     for i in range(2):
         for j in range(2):
             ax.text(
@@ -324,9 +433,9 @@ if st.session_state.get("evaluation_done", False):
     st.pyplot(fig)
     plt.close(fig)
 
-    # -----------------------------------------------------
-    # 5. DETAIL CONFUSION MATRIX
-    # -----------------------------------------------------
+    # =====================================================
+    # 10. DETAIL CONFUSION MATRIX
+    # =====================================================
 
     st.subheader("5. Detail Hasil Klasifikasi")
 
@@ -351,9 +460,9 @@ if st.session_state.get("evaluation_done", False):
     - **True Positive (TP):** Pelanggan churn dan diprediksi churn.
     """)
 
-    # -----------------------------------------------------
-    # 6. CLASSIFICATION REPORT
-    # -----------------------------------------------------
+    # =====================================================
+    # 11. CLASSIFICATION REPORT
+    # =====================================================
 
     st.divider()
     st.subheader("6. Classification Report")
@@ -367,9 +476,9 @@ if st.session_state.get("evaluation_done", False):
         use_container_width=True
     )
 
-    # -----------------------------------------------------
-    # 7. ROC CURVE
-    # -----------------------------------------------------
+    # =====================================================
+    # 12. ROC CURVE
+    # =====================================================
 
     st.divider()
     st.subheader("7. ROC Curve")
@@ -420,28 +529,18 @@ if st.session_state.get("evaluation_done", False):
             "data testing hanya memiliki satu kelas."
         )
 
-    # -----------------------------------------------------
-    # 8. HASIL PREDIKSI DATA TESTING
-    # -----------------------------------------------------
+    # =====================================================
+    # 13. HASIL PREDIKSI DATA TESTING
+    # =====================================================
 
     st.divider()
     st.subheader("8. Hasil Prediksi Data Testing")
 
-    hasil_prediksi = pd.DataFrame({
-        "Actual Churn": np.asarray(y_test),
-        "Predicted Churn": results["y_pred"],
-        "Probability Churn": results["y_prob"]
-    })
+    hasil_prediksi = results["hasil_prediksi"]
 
-    # Mengubah label numerik menjadi keterangan
-    hasil_prediksi["Actual Label"] = (
-        hasil_prediksi["Actual Churn"]
-        .map({0: "Not Churn", 1: "Churn"})
-    )
-
-    hasil_prediksi["Predicted Label"] = (
-        hasil_prediksi["Predicted Churn"]
-        .map({0: "Not Churn", 1: "Churn"})
+    st.write(
+        "Berikut merupakan contoh hasil prediksi model "
+        "terhadap data testing."
     )
 
     st.dataframe(
@@ -449,9 +548,15 @@ if st.session_state.get("evaluation_done", False):
         use_container_width=True
     )
 
-    # -----------------------------------------------------
-    # 9. DOWNLOAD HASIL PREDIKSI
-    # -----------------------------------------------------
+    st.caption(
+        f"Menampilkan 20 dari {len(hasil_prediksi):,} data testing."
+    )
+
+    # =====================================================
+    # 14. DOWNLOAD HASIL PREDIKSI
+    # =====================================================
+
+    st.subheader("9. Download Hasil Prediksi")
 
     csv = hasil_prediksi.to_csv(
         index=False
@@ -465,12 +570,12 @@ if st.session_state.get("evaluation_done", False):
         use_container_width=True
     )
 
-    # -----------------------------------------------------
-    # 10. KESIMPULAN
-    # -----------------------------------------------------
+    # =====================================================
+    # 15. RINGKASAN EVALUASI
+    # =====================================================
 
     st.divider()
-    st.subheader("9. Ringkasan Evaluasi")
+    st.subheader("10. Ringkasan Evaluasi")
 
     st.markdown(f"""
     Berdasarkan hasil evaluasi pada data testing, model
@@ -482,10 +587,13 @@ if st.session_state.get("evaluation_done", False):
     - F1-Score: **{f1 * 100:.2f}%**
     - ROC-AUC: **{roc_auc:.4f}** jika kedua kelas tersedia.
 
-    Hasil evaluasi ini dapat digunakan untuk menilai kemampuan
+    Hasil evaluasi ini digunakan untuk mengetahui kemampuan
     model dalam mengidentifikasi pelanggan yang berpotensi
-    melakukan churn sebelum dilanjutkan ke tahap interpretasi
-    menggunakan SHAP.
+    melakukan churn.
+
+    Tahap selanjutnya adalah interpretasi model menggunakan
+    **SHAP (SHapley Additive exPlanations)** untuk mengetahui
+    kontribusi fitur terhadap hasil prediksi model.
     """)
 
 else:
@@ -496,7 +604,7 @@ else:
     )
 
 # =========================================================
-# FOOTER
+# 16. FOOTER
 # =========================================================
 
 st.divider()

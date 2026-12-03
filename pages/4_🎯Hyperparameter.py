@@ -2,241 +2,168 @@
 import streamlit as st
 import pandas as pd
 import numpy as np
+import matplotlib.pyplot as plt
+import time
 
-from sklearn.model_selection import GridSearchCV, StratifiedKFold
-from sklearn.metrics import roc_auc_score
+from sklearn.base import clone
+from sklearn.pipeline import Pipeline as SklearnPipeline
+from sklearn.model_selection import (
+    StratifiedKFold,
+    GridSearchCV,
+    cross_validate,
+    ParameterGrid
+)
 
 from imblearn.pipeline import Pipeline
-from imblearn.over_sampling import SMOTE
-
+from imblearn.over_sampling import SMOTENC
 from xgboost import XGBClassifier
 
-
-# ==========================================================
-# 1. PAGE CONFIG
-# ==========================================================
+# =========================================================
+# 1. KONFIGURASI HALAMAN
+# =========================================================
 
 st.set_page_config(
-    page_title="Hyperparameter Optimization",
-    page_icon="🎯",
+    page_title="Hyperparameter Tuning",
+    page_icon="⚙️",
     layout="wide"
 )
 
-
-# ==========================================================
-# 2. CSS STYLING
-# ==========================================================
-
-st.markdown("""
-<style>
-
-.stApp {
-    background-color: #F5F7FA;
-}
-
-.block-container {
-    padding-top: 1.5rem;
-    padding-bottom: 2rem;
-}
-
-/* HEADER */
-
-.header {
-    background: linear-gradient(120deg, #103B65, #1976C9);
-    padding: 25px 30px;
-    border-radius: 14px;
-    margin-bottom: 25px;
-}
-
-.header h1 {
-    color: white !important;
-    font-size: 29px;
-    margin: 0;
-}
-
-.header p {
-    color: #EAF3FC !important;
-    font-size: 14px;
-    margin-top: 8px;
-    margin-bottom: 0;
-}
-
-/* METRIC */
-
-.metric-card {
-    background: white;
-    border: 1px solid #E5E7EB;
-    border-radius: 12px;
-    padding: 16px;
-    text-align: center;
-}
-
-.metric-card p {
-    color: #6B7280;
-    font-size: 13px;
-    margin: 0;
-}
-
-.metric-card h2 {
-    color: #174A78;
-    margin: 5px 0;
-}
-
-/* INFO CARD */
-
-.info-card {
-    background: white;
-    border: 1px solid #E5E7EB;
-    border-radius: 12px;
-    padding: 20px;
-    margin-bottom: 12px;
-}
-
-.info-card h4 {
-    color: #174A78 !important;
-    margin-top: 0;
-}
-
-.info-card p {
-    color: #4B5563;
-    font-size: 14px;
-    line-height: 1.8;
-}
-
-/* FOOTER */
-
-.footer {
-    text-align: center;
-    color: #9CA3AF;
-    font-size: 12px;
-    margin-top: 35px;
-    padding: 15px;
-}
-
-</style>
-""", unsafe_allow_html=True)
-
-
-# ==========================================================
-# 3. HEADER
-# ==========================================================
+# =========================================================
+# 2. HEADER
+# =========================================================
 
 st.markdown("""
-<div class="header">
-<h1>🎯 Hyperparameter Optimization</h1>
-<p>
-Optimasi parameter XGBoost menggunakan GridSearchCV
-dan Stratified 5-Fold Cross-Validation.
-</p>
+<div style="
+    background: linear-gradient(90deg, #123B68, #2874A6);
+    padding: 22px;
+    border-radius: 12px;
+    margin-bottom: 20px;
+">
+    <h1 style="color:white; margin:0;">
+        ⚙️ Hyperparameter Tuning & Model Selection
+    </h1>
+    <p style="color:#EAF2F8; margin:5px 0 0 0;">
+        Perbandingan Baseline XGBoost, Optimized XGBoost
+        tanpa SMOTENC, dan Optimized XGBoost dengan SMOTENC.
+    </p>
 </div>
 """, unsafe_allow_html=True)
 
+st.write("""
+Tahap ini melakukan optimasi hyperparameter dan membandingkan
+tiga kandidat model menggunakan Stratified 5-Fold
+Cross-Validation. Model terbaik dipilih berdasarkan nilai
+Mean F1-CV tertinggi.
+""")
 
-# ==========================================================
-# 4. CHECK PREVIOUS PROCESS
-# ==========================================================
+# =========================================================
+# 3. CEK DATA DAN PREPROCESSING
+# =========================================================
 
 if not st.session_state.get("preprocessing_done", False):
-
     st.warning(
-        "Selesaikan Data Preprocessing terlebih dahulu."
+        "Silakan selesaikan Preprocessing terlebih dahulu."
     )
-
     st.stop()
-
 
 if not st.session_state.get("split_done", False):
-
     st.warning(
-        "Selesaikan Train Test Split terlebih dahulu."
+        "Silakan lakukan Train-Test Split terlebih dahulu."
     )
-
     st.stop()
 
+X_train = st.session_state.get("X_train")
+y_train = st.session_state.get("y_train")
 
-# ==========================================================
-# 5. LOAD TRAINING DATA
-# ==========================================================
+preprocessor = st.session_state.get("preprocessor")
 
-X_train = st.session_state["X_train"]
+# Mendukung dua kemungkinan nama variabel
+# numeric_features dan numerical_features
+numerical_features = st.session_state.get(
+    "numerical_features",
+    st.session_state.get("numeric_features")
+)
 
-y_train = st.session_state["y_train"]
+categorical_features = st.session_state.get(
+    "categorical_features"
+)
 
-preprocessor = st.session_state["preprocessor"]
+if X_train is None or y_train is None:
+    st.error("Data training tidak ditemukan.")
+    st.stop()
 
+if preprocessor is None:
+    st.error("Preprocessor tidak ditemukan.")
+    st.stop()
 
-# ==========================================================
-# 6. DATA INFORMATION
-# ==========================================================
+if numerical_features is None or categorical_features is None:
+    st.error(
+        "Daftar fitur numerik atau kategorikal tidak ditemukan. "
+        "Periksa halaman Preprocessing."
+    )
+    st.stop()
 
-st.markdown("### Informasi Data Training")
+if len(numerical_features) + len(categorical_features) != X_train.shape[1]:
+    st.error(
+        "Jumlah fitur numerik dan kategorikal tidak sesuai "
+        "dengan jumlah kolom X_train."
+    )
+    st.stop()
+
+# =========================================================
+# 4. INFORMASI DATA TRAINING
+# =========================================================
+
+st.subheader("1. Informasi Data Training")
 
 col1, col2, col3 = st.columns(3)
 
 with col1:
-
-    st.markdown(f"""
-    <div class="metric-card">
-    <p>Jumlah Training Data</p>
-    <h2>{len(X_train):,}</h2>
-    </div>
-    """, unsafe_allow_html=True)
+    st.metric(
+        "Jumlah Data Training",
+        f"{len(X_train):,}"
+    )
 
 with col2:
-
-    st.markdown(f"""
-    <div class="metric-card">
-    <p>Jumlah Fitur</p>
-    <h2>{X_train.shape[1]}</h2>
-    </div>
-    """, unsafe_allow_html=True)
+    st.metric(
+        "Jumlah Fitur",
+        X_train.shape[1]
+    )
 
 with col3:
+    st.metric(
+        "Jumlah Fold CV",
+        5
+    )
 
-    st.markdown("""
-    <div class="metric-card">
-    <p>Cross Validation</p>
-    <h2>5-Fold</h2>
-    </div>
-    """, unsafe_allow_html=True)
+# Distribusi kelas
+class_distribution = (
+    pd.Series(np.asarray(y_train))
+    .value_counts()
+    .sort_index()
+)
 
+distribution_df = pd.DataFrame({
+    "Kelas": class_distribution.index,
+    "Jumlah": class_distribution.values
+})
 
-# ==========================================================
-# 7. OPTIMIZATION CONFIGURATION
-# ==========================================================
+distribution_df["Kategori"] = distribution_df["Kelas"].map({
+    0: "Not Churn",
+    1: "Churn"
+})
 
-st.markdown("### Konfigurasi Optimasi")
+st.markdown("#### Distribusi Kelas Data Training")
 
-col1, col2 = st.columns(2)
+st.dataframe(
+    distribution_df[["Kategori", "Jumlah"]],
+    use_container_width=True,
+    hide_index=True
+)
 
-with col1:
-
-    st.markdown("""
-    <div class="info-card">
-    <h4>🔍 GridSearchCV</h4>
-    <p>
-    Menguji kombinasi hyperparameter XGBoost
-    untuk memperoleh konfigurasi terbaik.
-    </p>
-    </div>
-    """, unsafe_allow_html=True)
-
-with col2:
-
-    st.markdown("""
-    <div class="info-card">
-    <h4>📊 Stratified 5-Fold CV</h4>
-    <p>
-    Membagi training data menjadi lima fold
-    dengan mempertahankan proporsi kelas.
-    </p>
-    </div>
-    """, unsafe_allow_html=True)
-
-
-# ==========================================================
-# 8. DEFINE STRATIFIED 5-FOLD CV
-# ==========================================================
+# =========================================================
+# 5. STRATIFIED 5-FOLD CROSS VALIDATION
+# =========================================================
 
 cv = StratifiedKFold(
     n_splits=5,
@@ -244,379 +171,737 @@ cv = StratifiedKFold(
     random_state=42
 )
 
+# =========================================================
+# 6. INDEKS FITUR KATEGORIKAL UNTUK SMOTENC
+# =========================================================
 
-# ==========================================================
-# 9. DEFINE MODEL PIPELINE
-# ==========================================================
+# Output ColumnTransformer notebook:
+# 1. Numerical features
+# 2. Categorical features
 
-model_pipeline = Pipeline(
-    steps=[
-
-        (
-            "preprocessor",
-            preprocessor
-        ),
-
-        (
-            "smote",
-            SMOTE(
-                random_state=42,
-                k_neighbors=5
-            )
-        ),
-
-        (
-            "xgb",
-            XGBClassifier(
-                objective="binary:logistic",
-                eval_metric="logloss",
-                random_state=42,
-                n_jobs=1
-            )
-        )
-
-    ]
+categorical_indices = list(
+    range(
+        len(numerical_features),
+        len(numerical_features) + len(categorical_features)
+    )
 )
 
-
-# ==========================================================
-# 10. HYPERPARAMETER GRID
-# ==========================================================
+# =========================================================
+# 7. HYPERPARAMETER SEARCH SPACE
+# SESUAI PART 11 NOTEBOOK
+# =========================================================
 
 param_grid = {
 
     "xgb__n_estimators": [
-        100,
-        200
-    ],
-
-    "xgb__max_depth": [
-        3,
-        5
+        100, 200, 300
     ],
 
     "xgb__learning_rate": [
-        0.05,
-        0.1
+        0.05, 0.1, 0.2
+    ],
+
+    "xgb__max_depth": [
+        4, 6, 8
+    ],
+
+    "xgb__min_child_weight": [
+        1, 3
     ],
 
     "xgb__subsample": [
-        0.8,
-        1.0
-    ]
-
-}
-
-
-# ==========================================================
-# 11. GRID SEARCH INFORMATION
-# ==========================================================
-
-total_combinations = int(
-    np.prod([
-        len(values)
-        for values in param_grid.values()
-    ])
-)
-
-total_fits = total_combinations * 5
-
-st.markdown("### Ruang Pencarian Hyperparameter")
-
-grid_table = pd.DataFrame({
-
-    "Hyperparameter": [
-        "n_estimators",
-        "max_depth",
-        "learning_rate",
-        "subsample"
+        0.8, 1.0
     ],
 
-    "Nilai yang Diuji": [
-        "100, 200",
-        "3, 5",
-        "0.05, 0.1",
-        "0.8, 1.0"
+    "xgb__colsample_bytree": [
+        0.8, 1.0
     ]
+}
 
-})
+number_combinations = len(
+    list(ParameterGrid(param_grid))
+)
+
+# =========================================================
+# 8. KONFIGURASI PARAMETER
+# =========================================================
+
+st.divider()
+
+st.subheader("2. Konfigurasi Hyperparameter")
+
+col1, col2, col3 = st.columns(3)
+
+with col1:
+    st.metric(
+        "Kombinasi Parameter",
+        number_combinations
+    )
+
+with col2:
+    st.metric(
+        "Jumlah Fold",
+        5
+    )
+
+with col3:
+    st.metric(
+        "Fit per GridSearch",
+        number_combinations * 5
+    )
+
+parameter_df = pd.DataFrame([
+    {
+        "Parameter": key.replace("xgb__", ""),
+        "Nilai yang Diuji": str(value)
+    }
+    for key, value in param_grid.items()
+])
 
 st.dataframe(
-    grid_table,
+    parameter_df,
     use_container_width=True,
     hide_index=True
 )
 
-col1, col2 = st.columns(2)
-
-with col1:
-
-    st.metric(
-        "Kombinasi Hyperparameter",
-        total_combinations
-    )
-
-with col2:
-
-    st.metric(
-        "Total Training-Validation",
-        total_fits
-    )
-
-
 st.caption(
-    "Setiap kombinasi hyperparameter dievaluasi "
-    "menggunakan 5 fold."
+    "Setiap GridSearchCV menguji 216 kombinasi parameter "
+    "dengan lima fold, sehingga terdapat 1.080 proses fit "
+    "untuk setiap skenario optimized."
 )
 
+# =========================================================
+# 9. MEMBANGUN BASELINE XGBOOST
+# SESUAI PART 8 NOTEBOOK
+# =========================================================
 
-# ==========================================================
-# 12. EXECUTE GRIDSEARCHCV
-# ==========================================================
+baseline_pipeline = SklearnPipeline([
 
-st.markdown("### Proses Optimasi")
+    (
+        "preprocessor",
+        clone(preprocessor)
+    ),
+
+    (
+        "xgb",
+        XGBClassifier(
+            objective="binary:logistic",
+            eval_metric="logloss",
+            random_state=42,
+            n_jobs=-1
+        )
+    )
+])
+
+# =========================================================
+# 10. PIPELINE SMOTENC
+# SESUAI PART 10 NOTEBOOK
+# =========================================================
+
+pipeline_smote = Pipeline([
+
+    (
+        "preprocessor",
+        clone(preprocessor)
+    ),
+
+    (
+        "smote",
+        SMOTENC(
+            categorical_features=categorical_indices,
+            sampling_strategy="auto",
+            random_state=42,
+            k_neighbors=5
+        )
+    ),
+
+    (
+        "xgb",
+        XGBClassifier(
+            objective="binary:logistic",
+            eval_metric="logloss",
+            random_state=42,
+            n_jobs=-1
+        )
+    )
+])
+
+# =========================================================
+# 11. GRIDSEARCHCV TANPA SMOTENC
+# SESUAI PART 12 NOTEBOOK
+# =========================================================
+
+scoring_metrics = {
+    "accuracy": "accuracy",
+    "precision": "precision",
+    "recall": "recall",
+    "f1": "f1",
+    "roc_auc": "roc_auc"
+}
+
+pipeline_no_smote = Pipeline([
+
+    (
+        "preprocessor",
+        clone(preprocessor)
+    ),
+
+    (
+        "xgb",
+        XGBClassifier(
+            objective="binary:logistic",
+            eval_metric="logloss",
+            random_state=42,
+            n_jobs=1
+        )
+    )
+])
+
+grid_search_no_smote = GridSearchCV(
+
+    estimator=pipeline_no_smote,
+
+    param_grid=param_grid,
+
+    scoring=scoring_metrics,
+
+    cv=cv,
+
+    n_jobs=-1,
+
+    verbose=2,
+
+    refit="f1",
+
+    return_train_score=True
+)
+
+# =========================================================
+# 12. GRIDSEARCHCV DENGAN SMOTENC
+# SESUAI PART 12 NOTEBOOK
+# =========================================================
+
+grid_search_smote = GridSearchCV(
+
+    estimator=clone(pipeline_smote),
+
+    param_grid=param_grid,
+
+    scoring=scoring_metrics,
+
+    cv=cv,
+
+    n_jobs=-1,
+
+    verbose=2,
+
+    refit="f1",
+
+    return_train_score=True
+)
+
+# =========================================================
+# 13. INFORMASI KANDIDAT MODEL
+# =========================================================
+
+st.divider()
+
+st.subheader("3. Kandidat Model")
+
+candidate_info = pd.DataFrame({
+
+    "Kandidat Model": [
+        "Baseline XGBoost",
+        "Optimized XGBoost tanpa SMOTENC",
+        "Optimized XGBoost dengan SMOTENC"
+    ],
+
+    "Preprocessing": [
+        "Ya",
+        "Ya",
+        "Ya"
+    ],
+
+    "Hyperparameter Tuning": [
+        "Tidak",
+        "GridSearchCV",
+        "GridSearchCV"
+    ],
+
+    "Penanganan Imbalance": [
+        "Tidak",
+        "Tidak",
+        "SMOTENC"
+    ]
+})
+
+st.dataframe(
+    candidate_info,
+    use_container_width=True,
+    hide_index=True
+)
+
+# =========================================================
+# 14. JALANKAN EKSPERIMEN
+# =========================================================
+
+st.divider()
+
+st.subheader("4. Jalankan Eksperimen")
+
+st.warning("""
+Proses eksperimen mencakup:
+1. Baseline XGBoost dengan Stratified 5-Fold CV.
+2. GridSearchCV tanpa SMOTENC.
+3. GridSearchCV dengan SMOTENC.
+
+Proses GridSearchCV dapat memerlukan waktu komputasi cukup
+lama karena masing-masing menguji 1.080 proses fit.
+""")
 
 if st.button(
-    "🚀 Jalankan GridSearchCV",
+    "🚀 Jalankan Eksperimen dan Pemilihan Model",
     type="primary",
     use_container_width=True
 ):
 
+    progress = st.progress(0)
+
+    status = st.empty()
+
     try:
 
-        # --------------------------------------------------
-        # CHECK MINORITY CLASS
-        # --------------------------------------------------
+        # -------------------------------------------------
+        # A. BASELINE CROSS VALIDATION
+        # -------------------------------------------------
 
-        class_counts = y_train.value_counts()
-
-        smallest_training_fold = (
-            class_counts.min()
-            - int(np.ceil(class_counts.min() / 5))
+        status.info(
+            "Tahap 1/3: Evaluasi Baseline XGBoost..."
         )
 
-        if smallest_training_fold < 6:
+        start_time = time.time()
 
-            raise ValueError(
-                "Jumlah kelas minoritas pada training fold "
-                "tidak mencukupi untuk SMOTE k_neighbors=5."
-            )
+        baseline_cv_results = cross_validate(
 
+            estimator=baseline_pipeline,
 
-        # --------------------------------------------------
-        # GRIDSEARCHCV
-        # --------------------------------------------------
+            X=X_train,
 
-        grid_search = GridSearchCV(
-
-            estimator=model_pipeline,
-
-            param_grid=param_grid,
-
-            scoring="roc_auc",
+            y=y_train,
 
             cv=cv,
 
+            scoring="f1",
+
             n_jobs=-1,
 
-            verbose=1,
-
-            refit=True,
-
-            return_train_score=True,
-
-            error_score="raise"
-
+            return_train_score=False
         )
 
+        baseline_cv_mean = float(
+            baseline_cv_results["test_score"].mean()
+        )
 
-        # --------------------------------------------------
-        # RUN OPTIMIZATION
-        # --------------------------------------------------
+        baseline_cv_std = float(
+            baseline_cv_results["test_score"].std(ddof=0)
+        )
 
-        with st.spinner(
-            "GridSearchCV sedang berjalan. Mohon tunggu..."
-        ):
+        baseline_time = time.time() - start_time
 
-            grid_search.fit(
-                X_train,
-                y_train
-            )
+        progress.progress(33)
 
+        # -------------------------------------------------
+        # B. GRIDSEARCHCV TANPA SMOTENC
+        # -------------------------------------------------
 
-        # --------------------------------------------------
-        # SAVE BEST MODEL
-        # --------------------------------------------------
+        status.info(
+            "Tahap 2/3: GridSearchCV tanpa SMOTENC..."
+        )
 
-        best_model = grid_search.best_estimator_
+        start_time = time.time()
 
-        best_params = grid_search.best_params_
+        grid_search_no_smote.fit(
+            X_train,
+            y_train
+        )
 
-        best_score = grid_search.best_score_
+        time_no_smote = time.time() - start_time
 
+        progress.progress(66)
 
-        # --------------------------------------------------
-        # SAVE SESSION STATE
-        # --------------------------------------------------
+        # -------------------------------------------------
+        # C. GRIDSEARCHCV DENGAN SMOTENC
+        # -------------------------------------------------
 
-        st.session_state["grid_search"] = grid_search
+        status.info(
+            "Tahap 3/3: GridSearchCV dengan SMOTENC..."
+        )
+
+        start_time = time.time()
+
+        grid_search_smote.fit(
+            X_train,
+            y_train
+        )
+
+        time_smote = time.time() - start_time
+
+        progress.progress(100)
+
+        # -------------------------------------------------
+        # D. PERBANDINGAN TIGA KANDIDAT
+        # -------------------------------------------------
+
+        candidate_scores = {
+
+            "Baseline XGBoost":
+                baseline_cv_mean,
+
+            "Optimized XGBoost tanpa SMOTENC":
+                float(grid_search_no_smote.best_score_),
+
+            "Optimized XGBoost dengan SMOTENC":
+                float(grid_search_smote.best_score_)
+        }
+
+        # -------------------------------------------------
+        # E. TABEL PERBANDINGAN
+        # -------------------------------------------------
+
+        hasil_kandidat = pd.DataFrame([
+
+            {
+                "Model": "Baseline XGBoost",
+
+                "Mean F1-CV": baseline_cv_mean,
+
+                "Std F1-CV": baseline_cv_std,
+
+                "Waktu (detik)": baseline_time
+            },
+
+            {
+                "Model": "Optimized XGBoost tanpa SMOTENC",
+
+                "Mean F1-CV":
+                    grid_search_no_smote.best_score_,
+
+                "Std F1-CV":
+                    grid_search_no_smote.cv_results_[
+                        "std_test_f1"
+                    ][grid_search_no_smote.best_index_],
+
+                "Waktu (detik)": time_no_smote
+            },
+
+            {
+                "Model": "Optimized XGBoost dengan SMOTENC",
+
+                "Mean F1-CV":
+                    grid_search_smote.best_score_,
+
+                "Std F1-CV":
+                    grid_search_smote.cv_results_[
+                        "std_test_f1"
+                    ][grid_search_smote.best_index_],
+
+                "Waktu (detik)": time_smote
+            }
+
+        ])
+
+        hasil_kandidat = hasil_kandidat.sort_values(
+            by="Mean F1-CV",
+            ascending=False
+        ).reset_index(drop=True)
+
+        # -------------------------------------------------
+        # F. FINAL MODEL SELECTION
+        # SESUAI PART 13D NOTEBOOK
+        # -------------------------------------------------
+
+        selected_model = max(
+            candidate_scores,
+            key=candidate_scores.get
+        )
+
+        best_cv_f1 = candidate_scores[selected_model]
+
+        if selected_model == "Baseline XGBoost":
+
+            final_grid_search = None
+
+            best_model = baseline_pipeline
+
+        elif selected_model == "Optimized XGBoost tanpa SMOTENC":
+
+            final_grid_search = grid_search_no_smote
+
+            best_model = grid_search_no_smote.best_estimator_
+
+        else:
+
+            final_grid_search = grid_search_smote
+
+            best_model = grid_search_smote.best_estimator_
+
+        # -------------------------------------------------
+        # G. BEST HYPERPARAMETERS
+        # SESUAI PART 13E NOTEBOOK
+        # -------------------------------------------------
+
+        if final_grid_search is None:
+
+            best_params = None
+
+        else:
+
+            best_params = final_grid_search.best_params_
+
+        # -------------------------------------------------
+        # H. SIMPAN HASIL KE SESSION STATE
+        # -------------------------------------------------
+
+        st.session_state["baseline_pipeline"] = baseline_pipeline
+
+        st.session_state["baseline_cv_results"] = baseline_cv_results
+
+        st.session_state["baseline_cv_mean"] = baseline_cv_mean
+
+        st.session_state["baseline_cv_std"] = baseline_cv_std
+
+        st.session_state["grid_search_no_smote"] = grid_search_no_smote
+
+        st.session_state["grid_search_smote"] = grid_search_smote
+
+        st.session_state["best_model_no_smote"] = (
+            grid_search_no_smote.best_estimator_
+        )
+
+        st.session_state["best_model_smote"] = (
+            grid_search_smote.best_estimator_
+        )
+
+        st.session_state["candidate_scores"] = candidate_scores
+
+        st.session_state["candidate_summary"] = hasil_kandidat
+
+        st.session_state["selected_model"] = selected_model
+
+        st.session_state["best_cv_f1"] = best_cv_f1
 
         st.session_state["best_model"] = best_model
 
+        st.session_state["final_grid_search"] = final_grid_search
+
         st.session_state["best_params"] = best_params
-
-        st.session_state["best_cv_score"] = best_score
-
-        st.session_state["cv_results"] = pd.DataFrame(
-            grid_search.cv_results_
-        )
 
         st.session_state["hyperparameter_done"] = True
 
+        # Kompatibilitas dengan halaman lama
+        st.session_state["grid_search"] = final_grid_search
 
-        # Hapus hasil training dan evaluasi lama
-        for key in [
+        # -------------------------------------------------
+        # I. HAPUS HASIL LAMA
+        # -------------------------------------------------
+
+        downstream_keys = [
             "final_model",
+            "training_done",
+            "evaluation_done",
             "evaluation_results",
-            "shap_values"
-        ]:
+            "shap_global_done",
+            "shap_global_values",
+            "shap_global_data",
+            "shap_global_features",
+            "shap_local_done",
+            "shap_local_values",
+            "shap_local_features",
+            "shap_local_data",
+            "prediction_done",
+            "latest_prediction"
+        ]
+
+        for key in downstream_keys:
 
             st.session_state.pop(key, None)
 
-
-        st.success(
-            "Optimasi hyperparameter berhasil diselesaikan!"
+        status.success(
+            "Seluruh eksperimen dan pemilihan model berhasil diselesaikan!"
         )
-
 
     except Exception as e:
 
-        st.session_state["hyperparameter_done"] = False
+        progress.empty()
+
+        status.empty()
 
         st.error(
-            f"Terjadi kesalahan: {str(e)}"
+            f"Terjadi kesalahan saat eksperimen: {e}"
         )
 
-
-# ==========================================================
-# 13. DISPLAY OPTIMIZATION RESULTS
-# ==========================================================
+# =========================================================
+# 15. MENAMPILKAN HASIL EKSPERIMEN
+# =========================================================
 
 if st.session_state.get("hyperparameter_done", False):
 
-    st.markdown("---")
+    st.divider()
 
-    st.markdown("### Hasil Optimasi Hyperparameter")
+    st.subheader("5. Hasil Perbandingan Model")
+
+    hasil_kandidat = st.session_state[
+        "candidate_summary"
+    ]
+
+    st.dataframe(
+
+        hasil_kandidat.style.format({
+
+            "Mean F1-CV": "{:.4f}",
+
+            "Std F1-CV": "{:.4f}",
+
+            "Waktu (detik)": "{:.2f}"
+
+        }),
+
+        use_container_width=True,
+
+        hide_index=True
+    )
+
+    # -----------------------------------------------------
+    # VISUALISASI PERBANDINGAN
+    # -----------------------------------------------------
+
+    st.markdown("#### Visualisasi Mean F1-CV")
+
+    plot_data = hasil_kandidat.sort_values(
+        "Mean F1-CV",
+        ascending=True
+    )
+
+    fig, ax = plt.subplots(figsize=(10, 5))
+
+    bars = ax.barh(
+        plot_data["Model"],
+        plot_data["Mean F1-CV"]
+    )
+
+    ax.set_title(
+        "Perbandingan Tiga Kandidat Model XGBoost",
+        fontsize=14,
+        fontweight="bold"
+    )
+
+    ax.set_xlabel("Mean F1-CV")
+
+    ax.set_ylabel("Model")
+
+    ax.set_xlim(
+        0,
+        max(1.0, plot_data["Mean F1-CV"].max() * 1.15)
+    )
+
+    ax.grid(
+        axis="x",
+        alpha=0.3
+    )
+
+    for bar in bars:
+
+        width = bar.get_width()
+
+        ax.text(
+            width,
+            bar.get_y() + bar.get_height() / 2,
+            f" {width:.4f}",
+            va="center"
+        )
+
+    plt.tight_layout()
+
+    st.pyplot(fig)
+
+    plt.close(fig)
+
+    # -----------------------------------------------------
+    # MODEL TERPILIH
+    # -----------------------------------------------------
+
+    st.divider()
+
+    st.subheader("6. Final Model Selection")
+
+    selected_model = st.session_state["selected_model"]
+
+    best_cv_f1 = st.session_state["best_cv_f1"]
 
     best_params = st.session_state["best_params"]
 
-    best_score = st.session_state["best_cv_score"]
-
-
-    # ------------------------------------------------------
-    # BEST ROC AUC
-    # ------------------------------------------------------
-
-    st.markdown(f"""
-    <div class="metric-card">
-    <p>Best Mean Cross-Validation ROC-AUC</p>
-    <h2>{best_score:.4f}</h2>
-    </div>
-    """, unsafe_allow_html=True)
-
-
-    # ------------------------------------------------------
-    # BEST PARAMETERS
-    # ------------------------------------------------------
-
-    st.markdown("#### Best Hyperparameters")
-
-    best_params_table = pd.DataFrame({
-
-        "Hyperparameter": [
-            "n_estimators",
-            "max_depth",
-            "learning_rate",
-            "subsample"
-        ],
-
-        "Best Value": [
-            best_params["xgb__n_estimators"],
-            best_params["xgb__max_depth"],
-            best_params["xgb__learning_rate"],
-            best_params["xgb__subsample"]
-        ]
-
-    })
-
-    st.dataframe(
-        best_params_table,
-        use_container_width=True,
-        hide_index=True
-    )
-
-
-    # ------------------------------------------------------
-    # TOP GRID SEARCH RESULTS
-    # ------------------------------------------------------
-
-    st.markdown("#### Perbandingan Hasil GridSearchCV")
-
-    results = st.session_state["cv_results"].copy()
-
-    results = results.sort_values(
-        by="rank_test_score"
-    )
-
-    display_results = pd.DataFrame({
-
-        "Rank": results["rank_test_score"],
-
-        "n_estimators": results["param_xgb__n_estimators"],
-
-        "max_depth": results["param_xgb__max_depth"],
-
-        "learning_rate": results["param_xgb__learning_rate"],
-
-        "subsample": results["param_xgb__subsample"],
-
-        "Mean ROC-AUC": results["mean_test_score"],
-
-        "Std ROC-AUC": results["std_test_score"]
-
-    })
-
-    st.dataframe(
-        display_results.head(10).round(4),
-        use_container_width=True,
-        hide_index=True
-    )
-
-
-    # ------------------------------------------------------
-    # FINAL INFORMATION
-    # ------------------------------------------------------
-
     st.success(
-        "Best hyperparameters berhasil diperoleh. "
-        "Model terbaik telah disimpan untuk tahap Training."
+        f"Model terpilih: {selected_model}"
     )
+
+    st.metric(
+        "Best Mean F1-CV",
+        f"{best_cv_f1:.4f}"
+    )
+
+    # -----------------------------------------------------
+    # BEST HYPERPARAMETERS
+    # -----------------------------------------------------
+
+    st.subheader("7. Best Hyperparameters")
+
+    if best_params is not None:
+
+        params_df = pd.DataFrame(
+
+            list(best_params.items()),
+
+            columns=["Parameter", "Nilai"]
+
+        )
+
+        st.dataframe(
+            params_df,
+            use_container_width=True,
+            hide_index=True
+        )
+
+    else:
+
+        st.info("""
+        Model terpilih adalah Baseline XGBoost.
+        Model baseline tidak menggunakan GridSearchCV,
+        sehingga tidak memiliki best hyperparameters hasil tuning.
+        """)
+
+    st.caption("""
+    Pemilihan model dilakukan berdasarkan Mean F1-CV pada data
+    training. Data testing tidak digunakan dalam proses pemilihan
+    model maupun optimasi hyperparameter.
+    """)
+
+else:
 
     st.info(
-        "GridSearchCV melakukan refit otomatis terhadap "
-        "kombinasi terbaik menggunakan seluruh training data. "
-        "Test set tetap tidak digunakan."
+        "Eksperimen belum dijalankan. "
+        "Klik tombol Jalankan Eksperimen untuk memulai."
     )
 
+# =========================================================
+# 16. FOOTER
+# =========================================================
 
-# ==========================================================
-# 14. FOOTER
-# ==========================================================
+st.divider()
 
 st.markdown("""
-<div class="footer">
-<hr>
-<b>Customer Churn Prediction System</b><br>
-© 2026 All Rights Reserved | XGBoost + SHAP
+<div style="text-align:center; color:gray; padding:10px;">
+    Customer Churn Prediction using XGBoost and SHAP
+    <br>
+    © 2026
 </div>
 """, unsafe_allow_html=True)

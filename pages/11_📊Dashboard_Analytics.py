@@ -4,8 +4,17 @@ import pandas as pd
 import numpy as np
 import matplotlib.pyplot as plt
 
+from sklearn.metrics import (
+    accuracy_score,
+    precision_score,
+    recall_score,
+    f1_score,
+    roc_auc_score,
+    confusion_matrix
+)
+
 # =========================================================
-# KONFIGURASI HALAMAN
+# 1. KONFIGURASI HALAMAN
 # =========================================================
 
 st.set_page_config(
@@ -15,34 +24,56 @@ st.set_page_config(
 )
 
 # =========================================================
-# HEADER
+# 2. HEADER
 # =========================================================
 
 st.markdown("""
     <div style="
         background: linear-gradient(90deg, #123B68, #2874A6);
-        padding: 24px;
+        padding: 22px;
         border-radius: 12px;
         margin-bottom: 20px;
     ">
         <h1 style="color:white; margin:0;">
-            📈 Customer Churn Analytics Dashboard
+            📈 Dashboard Analytics
         </h1>
         <p style="color:#EAF2F8; margin:5px 0 0 0;">
-            Dashboard analisis prediksi churn pelanggan
-            menggunakan XGBoost dan Explainable AI (SHAP).
+            Customer Churn Prediction using XGBoost and SHAP
         </p>
     </div>
 """, unsafe_allow_html=True)
 
 st.write("""
-Dashboard ini menyajikan ringkasan dataset, hasil evaluasi
-model, faktor yang memengaruhi prediksi churn, serta hasil
-prediksi pelanggan untuk mendukung strategi retensi.
+Dashboard ini menyajikan ringkasan hasil prediksi churn,
+evaluasi performa model XGBoost, interpretasi SHAP,
+serta analisis risiko pelanggan sebagai pendukung
+strategi retensi pelanggan.
 """)
 
 # =========================================================
-# MENGAMBIL DATA DARI SESSION STATE
+# 3. FUNGSI FORMAT
+# =========================================================
+
+def format_percent(value):
+    if value is None or not np.isfinite(value):
+        return "N/A"
+    return f"{value * 100:.2f}%"
+
+
+def format_decimal(value):
+    if value is None or not np.isfinite(value):
+        return "N/A"
+    return f"{value:.4f}"
+
+
+def safe_rate(numerator, denominator):
+    if denominator == 0:
+        return np.nan
+    return numerator / denominator
+
+
+# =========================================================
+# 4. MENGAMBIL SESSION STATE
 # =========================================================
 
 dataset = st.session_state.get(
@@ -50,19 +81,17 @@ dataset = st.session_state.get(
     st.session_state.get("dataset")
 )
 
-X_train = st.session_state.get("X_train")
-X_test = st.session_state.get("X_test")
-y_train = st.session_state.get("y_train")
-y_test = st.session_state.get("y_test")
-
 final_model = st.session_state.get("final_model")
+
+X_test = st.session_state.get("X_test")
+y_test = st.session_state.get("y_test")
 
 evaluation_results = st.session_state.get(
     "evaluation_results"
 )
 
 shap_importance = st.session_state.get(
-    "shap_global_values"
+    "shap_global_importance"
 )
 
 shap_features = st.session_state.get(
@@ -73,318 +102,297 @@ latest_prediction = st.session_state.get(
     "latest_prediction"
 )
 
-# =========================================================
-# FUNGSI BANTU
-# =========================================================
-
-def get_target_column(data):
-    """Mencari kolom target Churn."""
-
-    if data is None:
-        return None
-
-    for col in data.columns:
-
-        if str(col).strip().lower() == "churn":
-            return col
-
-    return None
-
-
-def format_number(value):
-    """Format angka dengan pemisah ribuan."""
-
-    return f"{value:,.0f}"
-
-
-def percentage(value):
-    """Format angka menjadi persentase."""
-
-    return f"{value * 100:.2f}%"
-
-
-# =========================================================
-# SIDEBAR FILTER
-# =========================================================
-
-st.sidebar.title("⚙️ Dashboard Settings")
-
-st.sidebar.write(
-    "Pengaturan tampilan dashboard."
-)
-
-show_dataset = st.sidebar.checkbox(
-    "Tampilkan Informasi Dataset",
-    value=True
-)
-
-show_evaluation = st.sidebar.checkbox(
-    "Tampilkan Evaluasi Model",
-    value=True
-)
-
-show_shap = st.sidebar.checkbox(
-    "Tampilkan SHAP Global",
-    value=True
-)
-
-show_prediction = st.sidebar.checkbox(
-    "Tampilkan Prediksi Terbaru",
-    value=True
-)
-
-show_retention = st.sidebar.checkbox(
-    "Tampilkan Retention Summary",
-    value=True
-)
-
-st.sidebar.divider()
-
-st.sidebar.caption(
-    "Customer Churn Prediction using XGBoost and SHAP"
+retention_summary = st.session_state.get(
+    "retention_summary"
 )
 
 # =========================================================
-# 1. RINGKASAN DATASET
+# 5. STATUS SISTEM
 # =========================================================
 
-st.subheader("1. Overview Dataset")
+st.subheader("1. Status Sistem Analitik")
 
-if dataset is not None:
+col1, col2, col3, col4 = st.columns(4)
 
-    target_col = get_target_column(dataset)
+with col1:
+    status_training = st.session_state.get(
+        "training_done", False
+    )
 
-    total_data = len(dataset)
+    st.metric(
+        "Training",
+        "Selesai" if status_training else "Belum"
+    )
 
-    if target_col is not None:
+with col2:
+    status_evaluation = st.session_state.get(
+        "evaluation_done", False
+    )
 
-        target_values = (
-            dataset[target_col]
-            .astype(str)
-            .str.strip()
-            .str.lower()
+    st.metric(
+        "Evaluation",
+        "Selesai" if status_evaluation else "Belum"
+    )
+
+with col3:
+    status_shap = st.session_state.get(
+        "shap_global_done", False
+    )
+
+    st.metric(
+        "SHAP Global",
+        "Selesai" if status_shap else "Belum"
+    )
+
+with col4:
+    status_prediction = st.session_state.get(
+        "prediction_done", False
+    )
+
+    st.metric(
+        "Prediction",
+        "Selesai" if status_prediction else "Belum"
+    )
+
+st.divider()
+
+# =========================================================
+# 6. INFORMASI DATASET
+# =========================================================
+
+st.subheader("2. Ringkasan Dataset")
+
+dataset_rows = 0
+dataset_columns = 0
+dataset_churn = None
+dataset_not_churn = None
+
+if isinstance(dataset, pd.DataFrame):
+
+    dataset_rows = len(dataset)
+    dataset_columns = len(dataset.columns)
+
+    if "Churn" in dataset.columns:
+
+        target_values = dataset["Churn"]
+
+        if pd.api.types.is_numeric_dtype(target_values):
+
+            dataset_churn = int(
+                (target_values == 1).sum()
+            )
+
+            dataset_not_churn = int(
+                (target_values == 0).sum()
+            )
+
+        else:
+
+            target_normalized = (
+                target_values.astype(str)
+                .str.strip()
+                .str.lower()
+            )
+
+            dataset_churn = int(
+                target_normalized.isin(
+                    ["1", "yes", "true", "churn"]
+                ).sum()
+            )
+
+            dataset_not_churn = int(
+                target_normalized.isin(
+                    ["0", "no", "false", "not churn"]
+                ).sum()
+            )
+
+else:
+
+    st.info(
+        "Informasi dataset belum tersedia. "
+        "Jalankan halaman Dataset terlebih dahulu."
+    )
+
+col1, col2, col3, col4 = st.columns(4)
+
+with col1:
+    st.metric(
+        "Jumlah Data",
+        f"{dataset_rows:,}"
+    )
+
+with col2:
+    st.metric(
+        "Jumlah Kolom",
+        f"{dataset_columns:,}"
+    )
+
+with col3:
+    st.metric(
+        "Jumlah Churn",
+        f"{dataset_churn:,}"
+        if dataset_churn is not None else "N/A"
+    )
+
+with col4:
+    st.metric(
+        "Jumlah Not Churn",
+        f"{dataset_not_churn:,}"
+        if dataset_not_churn is not None else "N/A"
+    )
+
+# =========================================================
+# 7. DISTRIBUSI TARGET DATASET
+# =========================================================
+
+if (
+    dataset_churn is not None
+    and dataset_not_churn is not None
+):
+
+    st.markdown("**Distribusi Target Churn**")
+
+    fig, ax = plt.subplots(figsize=(7, 4))
+
+    labels = [
+        "Not Churn",
+        "Churn"
+    ]
+
+    values = [
+        dataset_not_churn,
+        dataset_churn
+    ]
+
+    bars = ax.bar(
+        labels,
+        values
+    )
+
+    ax.set_title(
+        "Distribusi Pelanggan berdasarkan Churn"
+    )
+
+    ax.set_ylabel("Jumlah Pelanggan")
+    ax.grid(axis="y", alpha=0.3)
+
+    for bar, value in zip(bars, values):
+
+        ax.text(
+            bar.get_x() + bar.get_width() / 2,
+            bar.get_height(),
+            f"{value:,}",
+            ha="center",
+            va="bottom"
         )
 
-        churn_count = target_values.isin(
-            ["1", "yes", "true", "churn"]
-        ).sum()
+    plt.tight_layout()
 
-        not_churn_count = total_data - churn_count
+    st.pyplot(fig)
+    plt.close(fig)
 
-    else:
+st.divider()
 
-        churn_count = 0
-        not_churn_count = 0
+# =========================================================
+# 8. EVALUATION MODEL
+# =========================================================
 
-    total_features = (
-        X_train.shape[1]
-        if X_train is not None
-        else (
-            X_test.shape[1]
-            if X_test is not None
-            else 0
-        )
-    )
+st.subheader("3. Performa Model XGBoost")
 
-    missing_values = int(
-        dataset.isnull().sum().sum()
-    )
+if evaluation_results is not None:
 
-    duplicate_values = int(
-        dataset.duplicated().sum()
-    )
+    accuracy = evaluation_results.get("accuracy")
+    precision = evaluation_results.get("precision")
+    recall = evaluation_results.get("recall")
+    f1 = evaluation_results.get("f1")
+    roc_auc = evaluation_results.get("roc_auc")
 
     col1, col2, col3, col4, col5 = st.columns(5)
 
     with col1:
         st.metric(
-            "Total Pelanggan",
-            format_number(total_data)
+            "Accuracy",
+            format_percent(accuracy)
         )
 
     with col2:
         st.metric(
-            "Total Fitur",
-            format_number(total_features)
+            "Precision",
+            format_percent(precision)
         )
 
     with col3:
         st.metric(
-            "Pelanggan Churn",
-            format_number(churn_count)
+            "Recall",
+            format_percent(recall)
         )
 
     with col4:
         st.metric(
-            "Missing Values",
-            format_number(missing_values)
+            "F1-Score",
+            format_percent(f1)
         )
 
     with col5:
         st.metric(
-            "Data Duplikat",
-            format_number(duplicate_values)
+            "ROC-AUC",
+            format_decimal(roc_auc)
         )
 
-    # Distribusi target
-    if target_col is not None:
-
-        st.markdown("#### Distribusi Churn Pelanggan")
-
-        col1, col2 = st.columns(2)
-
-        with col1:
-
-            distribution_df = pd.DataFrame({
-                "Kategori": ["Not Churn", "Churn"],
-                "Jumlah": [
-                    not_churn_count,
-                    churn_count
-                ]
-            })
-
-            fig, ax = plt.subplots(figsize=(7, 5))
-
-            ax.bar(
-                distribution_df["Kategori"],
-                distribution_df["Jumlah"]
-            )
-
-            ax.set_title("Distribusi Pelanggan")
-            ax.set_ylabel("Jumlah Pelanggan")
-
-            ax.grid(
-                axis="y",
-                alpha=0.3
-            )
-
-            for i, value in enumerate(
-                distribution_df["Jumlah"]
-            ):
-
-                ax.text(
-                    i,
-                    value,
-                    f"{value:,}",
-                    ha="center",
-                    va="bottom"
-                )
-
-            plt.tight_layout()
-
-            st.pyplot(fig)
-            plt.close(fig)
-
-        with col2:
-
-            fig, ax = plt.subplots(figsize=(7, 5))
-
-            ax.pie(
-                distribution_df["Jumlah"],
-                labels=distribution_df["Kategori"],
-                autopct="%1.1f%%",
-                startangle=90
-            )
-
-            ax.set_title(
-                "Persentase Churn Pelanggan"
-            )
-
-            ax.axis("equal")
-
-            st.pyplot(fig)
-            plt.close(fig)
-
-    else:
-
-        st.info(
-            "Kolom Churn tidak ditemukan pada dataset."
-        )
+    st.caption(
+        "Metrik di atas menggunakan hasil evaluasi pada data testing "
+        "dengan threshold klasifikasi bawaan model."
+    )
 
 else:
 
     st.warning(
-        "Dataset belum tersedia. Silakan unggah dataset terlebih dahulu."
+        "Hasil Evaluation belum tersedia. "
+        "Jalankan halaman Evaluation terlebih dahulu."
     )
 
 # =========================================================
-# 2. EVALUATION MODEL
+# 9. CONFUSION MATRIX
 # =========================================================
 
-if show_evaluation:
+if evaluation_results is not None:
 
-    st.divider()
+    st.markdown("**Confusion Matrix**")
 
-    st.subheader("2. Model Performance")
+    cm = evaluation_results.get(
+        "confusion_matrix"
+    )
 
-    if evaluation_results is not None:
+    if cm is not None:
 
-        accuracy = evaluation_results["accuracy"]
-        precision = evaluation_results["precision"]
-        recall = evaluation_results["recall"]
-        f1 = evaluation_results["f1"]
-        roc_auc = evaluation_results["roc_auc"]
-
-        col1, col2, col3, col4, col5 = st.columns(5)
-
-        with col1:
-            st.metric(
-                "Accuracy",
-                percentage(accuracy)
-            )
-
-        with col2:
-            st.metric(
-                "Precision",
-                percentage(precision)
-            )
-
-        with col3:
-            st.metric(
-                "Recall",
-                percentage(recall)
-            )
-
-        with col4:
-            st.metric(
-                "F1-Score",
-                percentage(f1)
-            )
-
-        with col5:
-            st.metric(
-                "ROC-AUC",
-                f"{roc_auc:.4f}"
-                if pd.notna(roc_auc)
-                else "N/A"
-            )
-
-        # Confusion Matrix
-        st.markdown("#### Confusion Matrix")
-
-        cm = evaluation_results["confusion_matrix"]
+        cm = np.asarray(cm)
 
         fig, ax = plt.subplots(figsize=(6, 5))
 
         im = ax.imshow(
             cm,
-            interpolation="nearest",
-            cmap="Blues"
+            cmap="Blues",
+            interpolation="nearest"
         )
 
         ax.set_title("Confusion Matrix - XGBoost")
-
         ax.set_xlabel("Predicted Label")
         ax.set_ylabel("Actual Label")
 
         ax.set_xticks([0, 1])
         ax.set_yticks([0, 1])
 
-        ax.set_xticklabels(["Not Churn", "Churn"])
-        ax.set_yticklabels(["Not Churn", "Churn"])
+        ax.set_xticklabels([
+            "Not Churn",
+            "Churn"
+        ])
+
+        ax.set_yticklabels([
+            "Not Churn",
+            "Churn"
+        ])
 
         for i in range(2):
-
             for j in range(2):
 
                 ax.text(
@@ -393,377 +401,734 @@ if show_evaluation:
                     str(cm[i, j]),
                     ha="center",
                     va="center",
-                    fontsize=13,
-                    fontweight="bold",
-                    color="black"
+                    color="black",
+                    fontsize=14,
+                    fontweight="bold"
                 )
 
         plt.colorbar(im, ax=ax)
-
         plt.tight_layout()
 
         st.pyplot(fig)
         plt.close(fig)
 
+st.divider()
+
+# =========================================================
+# 10. SHAP GLOBAL ANALYSIS
+# =========================================================
+
+st.subheader("4. SHAP Global Feature Importance")
+
+if shap_importance is not None:
+
+    if isinstance(shap_importance, pd.DataFrame):
+
+        importance_df = shap_importance.copy()
+
     else:
 
-        st.info(
-            "Hasil evaluasi belum tersedia. "
-            "Silakan jalankan Evaluation terlebih dahulu."
+        importance_df = pd.DataFrame(
+            shap_importance
         )
 
-# =========================================================
-# 3. SHAP GLOBAL
-# =========================================================
+    required_columns = [
+        "Feature",
+        "Mean Absolute SHAP"
+    ]
 
-if show_shap:
-
-    st.divider()
-
-    st.subheader("3. Global Feature Importance (SHAP)")
-
-    if (
-        shap_importance is not None
-        and shap_features is not None
+    if all(
+        column in importance_df.columns
+        for column in required_columns
     ):
 
-        shap_values_array = np.asarray(shap_importance)
-
-        if shap_values_array.ndim == 2:
-
-            mean_abs_shap = np.abs(
-                shap_values_array
-            ).mean(axis=0)
-
-            shap_df = pd.DataFrame({
-                "Feature": shap_features,
-                "Mean Absolute SHAP": mean_abs_shap
-            })
-
-            shap_df = shap_df.sort_values(
-                by="Mean Absolute SHAP",
-                ascending=False
-            ).reset_index(drop=True)
-
-            top_n = min(10, len(shap_df))
-
-            top_features = shap_df.head(
-                top_n
-            ).sort_values(
-                "Mean Absolute SHAP",
-                ascending=True
-            )
-
-            fig, ax = plt.subplots(figsize=(9, 6))
-
-            ax.barh(
-                top_features["Feature"],
-                top_features["Mean Absolute SHAP"]
-            )
-
-            ax.set_title(
-                "Top 10 SHAP Feature Importance"
-            )
-
-            ax.set_xlabel(
-                "Mean Absolute SHAP Value"
-            )
-
-            ax.set_ylabel("Feature")
-
-            ax.grid(
-                axis="x",
-                alpha=0.3
-            )
-
-            plt.tight_layout()
-
-            st.pyplot(fig)
-            plt.close(fig)
-
-            st.markdown("#### Tabel Feature Importance")
-
-            shap_df.index = np.arange(1, len(shap_df) + 1)
-
-            st.dataframe(
-                shap_df.style.format({
-                    "Mean Absolute SHAP": "{:.6f}"
-                }),
-                use_container_width=True
-            )
-
-        else:
-
-            st.warning(
-                "Format SHAP Global belum sesuai untuk ditampilkan."
-            )
-
-    else:
-
-        st.info(
-            "Hasil SHAP Global belum tersedia. "
-            "Silakan jalankan analisis SHAP Global terlebih dahulu."
+        importance_df = importance_df.sort_values(
+            "Mean Absolute SHAP",
+            ascending=False
         )
 
-# =========================================================
-# 4. HASIL PREDIKSI TERBARU
-# =========================================================
+        top_n = min(
+            10,
+            len(importance_df)
+        )
 
-if show_prediction:
+        top_features = importance_df.head(top_n)
 
-    st.divider()
+        st.write(
+            "Berikut adalah sepuluh fitur dengan kontribusi "
+            "global terbesar berdasarkan Mean Absolute SHAP."
+        )
 
-    st.subheader("4. Latest Customer Prediction")
+        fig, ax = plt.subplots(figsize=(9, 6))
 
-    if latest_prediction is not None:
+        plot_df = top_features.sort_values(
+            "Mean Absolute SHAP",
+            ascending=True
+        )
 
-        prediction_label = latest_prediction[
-            "prediction_label"
-        ]
-
-        churn_probability = latest_prediction[
-            "churn_probability"
-        ]
-
-        not_churn_probability = latest_prediction[
-            "not_churn_probability"
-        ]
-
-        col1, col2, col3 = st.columns(3)
-
-        with col1:
-
-            st.metric(
-                "Prediction Result",
-                prediction_label
-            )
-
-        with col2:
-
-            st.metric(
-                "Churn Probability",
-                percentage(churn_probability)
-            )
-
-        with col3:
-
-            st.metric(
-                "Not Churn Probability",
-                percentage(not_churn_probability)
-            )
-
-        # Grafik probabilitas
-        probability_df = pd.DataFrame({
-            "Kategori": ["Not Churn", "Churn"],
-            "Probability": [
-                not_churn_probability * 100,
-                churn_probability * 100
-            ]
-        })
-
-        fig, ax = plt.subplots(figsize=(8, 4))
-
-        bars = ax.bar(
-            probability_df["Kategori"],
-            probability_df["Probability"]
+        ax.barh(
+            plot_df["Feature"],
+            plot_df["Mean Absolute SHAP"]
         )
 
         ax.set_title(
-            "Latest Customer Prediction Probability"
+            "Top 10 Global Feature Importance",
+            fontweight="bold"
         )
 
-        ax.set_ylabel("Probability (%)")
-        ax.set_ylim(0, 100)
-
-        ax.grid(
-            axis="y",
-            alpha=0.3
-        )
-
-        for bar in bars:
-
-            height = bar.get_height()
-
-            ax.text(
-                bar.get_x() + bar.get_width() / 2,
-                height + 1,
-                f"{height:.2f}%",
-                ha="center"
-            )
+        ax.set_xlabel("Mean Absolute SHAP")
+        ax.set_ylabel("Feature")
+        ax.grid(axis="x", alpha=0.3)
 
         plt.tight_layout()
 
         st.pyplot(fig)
         plt.close(fig)
 
-    else:
-
-        st.info(
-            "Belum ada prediksi pelanggan baru. "
-            "Silakan jalankan Prediction terlebih dahulu."
+        st.dataframe(
+            importance_df.head(10).style.format({
+                "Mean Absolute SHAP": "{:.6f}"
+            }),
+            use_container_width=True,
+            hide_index=True
         )
 
+    else:
+
+        st.warning(
+            "Format tabel SHAP Global tidak sesuai. "
+            "Periksa kembali halaman SHAP Global."
+        )
+
+else:
+
+    st.warning(
+        "Hasil SHAP Global belum tersedia. "
+        "Jalankan halaman SHAP Global terlebih dahulu."
+    )
+
+st.divider()
+
 # =========================================================
-# 5. RETENTION SUMMARY
+# 11. ANALISIS RISIKO DATA TESTING
 # =========================================================
 
-if show_retention:
+st.subheader("5. Analisis Risiko Churn Data Testing")
 
-    st.divider()
+if (
+    evaluation_results is not None
+    and X_test is not None
+    and y_test is not None
+):
 
-    st.subheader("5. Customer Retention Summary")
+    y_test_array = np.asarray(y_test).ravel()
 
-    if latest_prediction is not None:
+    y_probability = evaluation_results.get(
+        "y_prob"
+    )
 
-        probability = latest_prediction[
-            "churn_probability"
-        ]
+    if y_probability is not None:
 
-        prediction = latest_prediction[
-            "prediction"
-        ]
+        y_probability = np.asarray(
+            y_probability
+        ).ravel()
 
-        if probability >= 0.70:
+        if len(y_test_array) != len(y_probability):
 
-            priority = "Tinggi"
-
-            recommendations = [
-                "Hubungi pelanggan untuk memahami kendala yang dialami.",
-                "Evaluasi keluhan dan pengalaman pelanggan.",
-                "Berikan penawaran retensi yang relevan.",
-                "Lakukan pemantauan aktivitas pelanggan."
-            ]
-
-        elif probability >= 0.40:
-
-            priority = "Menengah"
-
-            recommendations = [
-                "Lakukan komunikasi berkala dengan pelanggan.",
-                "Berikan rekomendasi produk yang relevan.",
-                "Tawarkan program loyalitas atau promosi."
-            ]
+            st.error(
+                "Jumlah data aktual dan probabilitas prediksi "
+                "tidak sama. Periksa kembali hasil Evaluation."
+            )
 
         else:
 
-            priority = "Rendah"
+            # -------------------------------------------------
+            # BATAS RISIKO OPERASIONAL
+            # -------------------------------------------------
 
-            recommendations = [
-                "Pertahankan kualitas layanan.",
-                "Jaga komunikasi dengan pelanggan.",
-                "Lakukan pemantauan aktivitas transaksi."
-            ]
+            st.write("""
+            Pengelompokan risiko berikut menggunakan batas
+            operasional awal yang dapat disesuaikan.
+            """)
 
-        col1, col2 = st.columns(2)
+            col1, col2 = st.columns(2)
 
-        with col1:
+            with col1:
+                risk_low = st.slider(
+                    "Batas risiko rendah (%)",
+                    min_value=0,
+                    max_value=90,
+                    value=40,
+                    step=5,
+                    key="dashboard_risk_low"
+                )
 
-            st.metric(
-                "Retention Priority",
-                priority
+            with col2:
+                risk_high = st.slider(
+                    "Batas risiko tinggi (%)",
+                    min_value=10,
+                    max_value=100,
+                    value=70,
+                    step=5,
+                    key="dashboard_risk_high"
+                )
+
+            if risk_low >= risk_high:
+
+                st.error(
+                    "Batas risiko rendah harus lebih kecil "
+                    "daripada batas risiko tinggi."
+                )
+
+            else:
+
+                low_limit = risk_low / 100
+                high_limit = risk_high / 100
+
+                # -------------------------------------------------
+                # MEMBENTUK TABEL ANALISIS
+                # -------------------------------------------------
+
+                risk_df = pd.DataFrame({
+                    "Actual Churn": y_test_array,
+                    "Churn Probability": y_probability
+                })
+
+                risk_df["Risk Category"] = np.select(
+                    [
+                        risk_df["Churn Probability"] < low_limit,
+                        risk_df["Churn Probability"] < high_limit
+                    ],
+                    [
+                        "Rendah",
+                        "Sedang"
+                    ],
+                    default="Tinggi"
+                )
+
+                risk_order = [
+                    "Rendah",
+                    "Sedang",
+                    "Tinggi"
+                ]
+
+                risk_df["Risk Category"] = pd.Categorical(
+                    risk_df["Risk Category"],
+                    categories=risk_order,
+                    ordered=True
+                )
+
+                # -------------------------------------------------
+                # DISTRIBUSI RISIKO
+                # -------------------------------------------------
+
+                risk_distribution = (
+                    risk_df["Risk Category"]
+                    .value_counts()
+                    .reindex(risk_order, fill_value=0)
+                )
+
+                st.markdown("**Distribusi Kategori Risiko**")
+
+                col1, col2, col3 = st.columns(3)
+
+                with col1:
+                    st.metric(
+                        "Risiko Rendah",
+                        f"{risk_distribution['Rendah']:,}"
+                    )
+
+                with col2:
+                    st.metric(
+                        "Risiko Sedang",
+                        f"{risk_distribution['Sedang']:,}"
+                    )
+
+                with col3:
+                    st.metric(
+                        "Risiko Tinggi",
+                        f"{risk_distribution['Tinggi']:,}"
+                    )
+
+                fig, ax = plt.subplots(figsize=(8, 4))
+
+                ax.bar(
+                    risk_order,
+                    [
+                        risk_distribution[x]
+                        for x in risk_order
+                    ]
+                )
+
+                ax.set_title(
+                    "Distribusi Risiko Churn Pelanggan"
+                )
+
+                ax.set_xlabel("Kategori Risiko")
+                ax.set_ylabel("Jumlah Pelanggan")
+                ax.grid(axis="y", alpha=0.3)
+
+                plt.tight_layout()
+
+                st.pyplot(fig)
+                plt.close(fig)
+
+                # -------------------------------------------------
+                # CHURN AKTUAL PADA SETIAP KATEGORI RISIKO
+                # -------------------------------------------------
+
+                st.markdown(
+                    "**Persentase Churn Aktual berdasarkan Kategori Risiko**"
+                )
+
+                risk_summary = (
+                    risk_df.groupby(
+                        "Risk Category",
+                        observed=False
+                    )
+                    .agg(
+                        Jumlah_Pelanggan=(
+                            "Actual Churn",
+                            "count"
+                        ),
+                        Jumlah_Churn_Aktual=(
+                            "Actual Churn",
+                            "sum"
+                        )
+                    )
+                    .reindex(risk_order)
+                    .reset_index()
+                )
+
+                risk_summary["Actual Churn Rate"] = (
+                    risk_summary["Jumlah_Churn_Aktual"]
+                    / risk_summary["Jumlah_Pelanggan"].replace(
+                        0,
+                        np.nan
+                    )
+                )
+
+                risk_summary["Actual Churn Rate (%)"] = (
+                    risk_summary["Actual Churn Rate"] * 100
+                )
+
+                st.dataframe(
+                    risk_summary.style.format({
+                        "Actual Churn Rate": "{:.4f}",
+                        "Actual Churn Rate (%)": "{:.2f}%"
+                    }),
+                    use_container_width=True,
+                    hide_index=True
+                )
+
+                fig, ax = plt.subplots(figsize=(8, 4))
+
+                valid_summary = risk_summary.dropna(
+                    subset=["Actual Churn Rate (%)"]
+                )
+
+                ax.bar(
+                    valid_summary["Risk Category"].astype(str),
+                    valid_summary["Actual Churn Rate (%)"]
+                )
+
+                ax.set_title(
+                    "Actual Churn Rate per Risk Category"
+                )
+
+                ax.set_xlabel("Risk Category")
+                ax.set_ylabel("Actual Churn Rate (%)")
+                ax.set_ylim(0, 100)
+                ax.grid(axis="y", alpha=0.3)
+
+                plt.tight_layout()
+
+                st.pyplot(fig)
+                plt.close(fig)
+
+                st.caption(
+                    "Actual Churn Rate dihitung dari label aktual "
+                    "pada data testing, bukan dari probabilitas prediksi."
+                )
+
+                # Simpan analisis risiko
+                st.session_state["dashboard_risk_results"] = (
+                    risk_df.copy()
+                )
+
+                st.session_state["dashboard_risk_summary"] = (
+                    risk_summary.copy()
+                )
+
+else:
+
+    st.info(
+        "Analisis risiko belum dapat ditampilkan. "
+        "Pastikan Evaluation dan Train-Test Split sudah selesai."
+    )
+
+st.divider()
+
+# =========================================================
+# 12. ANALISIS SENSITIVITAS THRESHOLD
+# =========================================================
+
+st.subheader("6. Analisis Sensitivitas Threshold")
+
+st.write("""
+Analisis ini membandingkan perubahan metrik klasifikasi
+ketika batas probabilitas untuk menentukan kelas Churn
+diubah. Analisis dilakukan pada probabilitas prediksi
+data testing yang sama.
+""")
+
+if (
+    evaluation_results is not None
+    and y_test is not None
+    and evaluation_results.get("y_prob") is not None
+):
+
+    y_true = np.asarray(y_test).ravel()
+
+    y_prob = np.asarray(
+        evaluation_results["y_prob"]
+    ).ravel()
+
+    if len(np.unique(y_true)) == 2:
+
+        threshold_values = [
+            0.30,
+            0.40,
+            0.50,
+            0.60,
+            0.70
+        ]
+
+        sensitivity_rows = []
+
+        for threshold in threshold_values:
+
+            y_threshold_pred = (
+                y_prob >= threshold
+            ).astype(int)
+
+            threshold_accuracy = accuracy_score(
+                y_true,
+                y_threshold_pred
             )
 
-        with col2:
-
-            st.metric(
-                "Predicted Churn",
-                "Yes" if prediction == 1 else "No"
+            threshold_precision = precision_score(
+                y_true,
+                y_threshold_pred,
+                pos_label=1,
+                zero_division=0
             )
 
-        st.markdown("#### Rekomendasi Tindakan")
+            threshold_recall = recall_score(
+                y_true,
+                y_threshold_pred,
+                pos_label=1,
+                zero_division=0
+            )
 
-        for item in recommendations:
+            threshold_f1 = f1_score(
+                y_true,
+                y_threshold_pred,
+                pos_label=1,
+                zero_division=0
+            )
 
-            st.markdown(f"- {item}")
+            sensitivity_rows.append({
+                "Threshold": threshold,
+                "Accuracy": threshold_accuracy,
+                "Precision": threshold_precision,
+                "Recall": threshold_recall,
+                "F1-Score": threshold_f1
+            })
+
+        sensitivity_df = pd.DataFrame(
+            sensitivity_rows
+        )
+
+        st.dataframe(
+            sensitivity_df.style.format({
+                "Threshold": "{:.2f}",
+                "Accuracy": "{:.4f}",
+                "Precision": "{:.4f}",
+                "Recall": "{:.4f}",
+                "F1-Score": "{:.4f}"
+            }),
+            use_container_width=True,
+            hide_index=True
+        )
+
+        # -------------------------------------------------
+        # VISUALISASI PERUBAHAN METRIK
+        # -------------------------------------------------
+
+        fig, ax = plt.subplots(figsize=(9, 5))
+
+        ax.plot(
+            sensitivity_df["Threshold"],
+            sensitivity_df["Accuracy"],
+            marker="o",
+            label="Accuracy"
+        )
+
+        ax.plot(
+            sensitivity_df["Threshold"],
+            sensitivity_df["Precision"],
+            marker="o",
+            label="Precision"
+        )
+
+        ax.plot(
+            sensitivity_df["Threshold"],
+            sensitivity_df["Recall"],
+            marker="o",
+            label="Recall"
+        )
+
+        ax.plot(
+            sensitivity_df["Threshold"],
+            sensitivity_df["F1-Score"],
+            marker="o",
+            label="F1-Score"
+        )
+
+        ax.set_title(
+            "Threshold Sensitivity Analysis"
+        )
+
+        ax.set_xlabel("Classification Threshold")
+        ax.set_ylabel("Score")
+        ax.set_ylim(0, 1.05)
+
+        ax.legend()
+        ax.grid(alpha=0.3)
+
+        plt.tight_layout()
+
+        st.pyplot(fig)
+        plt.close(fig)
+
+        st.session_state["threshold_sensitivity"] = (
+            sensitivity_df.copy()
+        )
+
+        st.caption("""
+        Catatan: tabel ini merupakan analisis sensitivitas
+        pada data testing. Pemilihan threshold operasional
+        sebaiknya ditentukan menggunakan data validasi
+        atau prosedur validasi yang terpisah agar tidak
+        mengoptimalkan keputusan berdasarkan data testing.
+        """)
+
+    else:
+
+        st.warning(
+            "Analisis threshold memerlukan data testing "
+            "yang memiliki dua kelas."
+        )
+
+else:
+
+    st.info(
+        "Hasil Evaluation belum tersedia untuk analisis threshold."
+    )
+
+st.divider()
+
+# =========================================================
+# 13. HASIL PREDICTION TERAKHIR
+# =========================================================
+
+st.subheader("7. Ringkasan Prediction Terakhir")
+
+if latest_prediction is not None:
+
+    prediction_label = latest_prediction.get(
+        "prediction_label",
+        "Tidak tersedia"
+    )
+
+    churn_probability = latest_prediction.get(
+        "churn_probability",
+        0
+    )
+
+    not_churn_probability = latest_prediction.get(
+        "not_churn_probability",
+        0
+    )
+
+    col1, col2, col3 = st.columns(3)
+
+    with col1:
+        st.metric(
+            "Hasil Prediksi",
+            prediction_label
+        )
+
+    with col2:
+        st.metric(
+            "Probabilitas Churn",
+            format_percent(churn_probability)
+        )
+
+    with col3:
+        st.metric(
+            "Probabilitas Not Churn",
+            format_percent(not_churn_probability)
+        )
+
+else:
+
+    st.info(
+        "Belum ada prediksi pelanggan baru. "
+        "Jalankan halaman Prediction terlebih dahulu."
+    )
+
+st.divider()
+
+# =========================================================
+# 14. RINGKASAN RETENTION
+# =========================================================
+
+st.subheader("8. Ringkasan Strategi Retensi")
+
+if retention_summary is not None:
+
+    col1, col2, col3 = st.columns(3)
+
+    with col1:
+        st.metric(
+            "Prediksi",
+            retention_summary.get(
+                "prediction",
+                "N/A"
+            )
+        )
+
+    with col2:
+        st.metric(
+            "Kategori Risiko",
+            retention_summary.get(
+                "risk_category",
+                "N/A"
+            )
+        )
+
+    with col3:
+        st.metric(
+            "Probabilitas Churn",
+            format_percent(
+                retention_summary.get(
+                    "churn_probability"
+                )
+            )
+        )
+
+    top_features = retention_summary.get(
+        "top_positive_features",
+        []
+    )
+
+    st.markdown("**Faktor pendorong Churn yang teridentifikasi:**")
+
+    if top_features:
+
+        for feature in top_features:
+            st.markdown(f"- {feature}")
 
     else:
 
         st.info(
-            "Belum ada hasil prediksi untuk membuat ringkasan retensi."
+            "Tidak ada fitur dengan kontribusi SHAP positif."
         )
 
-# =========================================================
-# 6. RINGKASAN STATUS SISTEM
-# =========================================================
+else:
 
-st.divider()
-
-st.subheader("6. Status Analisis Sistem")
-
-status_items = {
-    "Dataset": dataset is not None,
-    "Preprocessing": st.session_state.get(
-        "preprocessing_done", False
-    ),
-    "Train-Test Split": st.session_state.get(
-        "split_done", False
-    ),
-    "Hyperparameter Tuning": st.session_state.get(
-        "hyperparameter_done", False
-    ),
-    "Training": st.session_state.get(
-        "training_done", False
-    ),
-    "Evaluation": st.session_state.get(
-        "evaluation_done", False
-    ),
-    "SHAP Global": st.session_state.get(
-        "shap_global_done", False
-    ),
-    "Prediction": st.session_state.get(
-        "prediction_done", False
+    st.info(
+        "Ringkasan Retention belum tersedia. "
+        "Jalankan analisis pada halaman Retention terlebih dahulu."
     )
-}
-
-status_df = pd.DataFrame({
-    "Tahapan": list(status_items.keys()),
-    "Status": [
-        "Selesai" if value else "Belum dilakukan"
-        for value in status_items.values()
-    ]
-})
-
-st.dataframe(
-    status_df,
-    use_container_width=True,
-    hide_index=True
-)
-
-# =========================================================
-# 7. DOWNLOAD LAPORAN DASHBOARD
-# =========================================================
 
 st.divider()
 
-st.subheader("7. Download Ringkasan Dashboard")
+# =========================================================
+# 15. DOWNLOAD RINGKASAN DASHBOARD
+# =========================================================
+
+st.subheader("9. Download Ringkasan Dashboard")
+
+dashboard_summary = []
 
 if evaluation_results is not None:
 
-    evaluation_df = pd.DataFrame({
-        "Metric": [
-            "Accuracy",
-            "Precision",
-            "Recall",
-            "F1-Score",
-            "ROC-AUC"
-        ],
-        "Value": [
-            evaluation_results["accuracy"],
-            evaluation_results["precision"],
-            evaluation_results["recall"],
-            evaluation_results["f1"],
-            evaluation_results["roc_auc"]
-        ]
-    })
+    dashboard_summary.extend([
+        {
+            "Komponen": "Accuracy",
+            "Nilai": evaluation_results.get("accuracy")
+        },
+        {
+            "Komponen": "Precision",
+            "Nilai": evaluation_results.get("precision")
+        },
+        {
+            "Komponen": "Recall",
+            "Nilai": evaluation_results.get("recall")
+        },
+        {
+            "Komponen": "F1-Score",
+            "Nilai": evaluation_results.get("f1")
+        },
+        {
+            "Komponen": "ROC-AUC",
+            "Nilai": evaluation_results.get("roc_auc")
+        }
+    ])
 
-    csv = evaluation_df.to_csv(
+if latest_prediction is not None:
+
+    dashboard_summary.extend([
+        {
+            "Komponen": "Prediction",
+            "Nilai": latest_prediction.get("prediction_label")
+        },
+        {
+            "Komponen": "Churn Probability",
+            "Nilai": latest_prediction.get("churn_probability")
+        }
+    ])
+
+if retention_summary is not None:
+
+    dashboard_summary.extend([
+        {
+            "Komponen": "Risk Category",
+            "Nilai": retention_summary.get("risk_category")
+        },
+        {
+            "Komponen": "Retention Prediction",
+            "Nilai": retention_summary.get("prediction")
+        }
+    ])
+
+if dashboard_summary:
+
+    summary_df = pd.DataFrame(
+        dashboard_summary
+    )
+
+    csv = summary_df.to_csv(
         index=False
     ).encode("utf-8")
 
     st.download_button(
-        label="📥 Download Ringkasan Evaluasi Model",
+        label="📥 Download Dashboard Summary (CSV)",
         data=csv,
-        file_name="dashboard_evaluation_summary.csv",
+        file_name="dashboard_analytics_summary.csv",
         mime="text/csv",
         use_container_width=True
     )
@@ -771,50 +1136,55 @@ if evaluation_results is not None:
 else:
 
     st.info(
-        "Ringkasan evaluasi belum tersedia untuk diunduh."
+        "Belum ada hasil analisis yang dapat diunduh."
     )
 
 # =========================================================
-# KESIMPULAN DASHBOARD
+# 16. KESIMPULAN DASHBOARD
 # =========================================================
 
 st.divider()
-
-st.subheader("8. Kesimpulan Dashboard")
+st.subheader("10. Kesimpulan Analitik")
 
 if evaluation_results is not None:
 
     st.markdown(f"""
-    Dashboard menyajikan hasil analisis prediksi churn
-    pelanggan menggunakan algoritma XGBoost.
+    Dashboard ini menyajikan hasil analisis prediksi churn
+    menggunakan model XGBoost.
 
-    Performa model berdasarkan data testing menunjukkan:
+    Berdasarkan evaluasi pada data testing, model memperoleh:
 
-    - Accuracy: **{evaluation_results['accuracy'] * 100:.2f}%**
-    - Precision: **{evaluation_results['precision'] * 100:.2f}%**
-    - Recall: **{evaluation_results['recall'] * 100:.2f}%**
-    - F1-Score: **{evaluation_results['f1'] * 100:.2f}%**
+    - Accuracy: **{format_percent(evaluation_results.get("accuracy"))}**
+    - Precision: **{format_percent(evaluation_results.get("precision"))}**
+    - Recall: **{format_percent(evaluation_results.get("recall"))}**
+    - F1-Score: **{format_percent(evaluation_results.get("f1"))}**
+    - ROC-AUC: **{format_decimal(evaluation_results.get("roc_auc"))}**
 
-    Interpretasi SHAP digunakan untuk memahami kontribusi
-    fitur terhadap prediksi model, sedangkan hasil prediksi
-    dapat menjadi masukan dalam penyusunan strategi retensi.
+    Interpretasi SHAP Global digunakan untuk mengetahui fitur
+    yang memiliki kontribusi terbesar terhadap output model.
+    Sementara itu, analisis risiko dan SHAP Local membantu
+    memberikan informasi yang lebih spesifik mengenai pelanggan.
+
+    Hasil analisis tersebut dapat menjadi bahan pertimbangan
+    dalam menyusun strategi retensi pelanggan berbasis data.
     """)
 
 else:
 
     st.info(
-        "Kesimpulan performa model akan tersedia setelah "
-        "proses Evaluation selesai."
+        "Kesimpulan analitik akan tersedia setelah proses "
+        "Evaluation selesai."
     )
 
 st.caption("""
-Dashboard ini merupakan ringkasan analisis model prediksi
-churn pelanggan. Hasil prediksi dan rekomendasi retensi
-perlu ditinjau sesuai kebutuhan bisnis.
+Catatan: Hasil prediksi dan interpretasi model merupakan
+informasi pendukung pengambilan keputusan. Rekomendasi
+retensi tetap perlu disesuaikan dengan kondisi pelanggan
+dan kebijakan bisnis.
 """)
 
 # =========================================================
-# FOOTER
+# 17. FOOTER
 # =========================================================
 
 st.divider()
