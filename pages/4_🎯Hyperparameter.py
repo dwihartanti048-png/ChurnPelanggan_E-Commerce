@@ -288,7 +288,8 @@ baseline_pipeline = SklearnPipeline([
             objective="binary:logistic",
             eval_metric="logloss",
             random_state=42,
-            n_jobs=-1
+            n_jobs=1,
+            tree_method="hist"
         )
     )
 ])
@@ -484,17 +485,11 @@ if st.button(
         baseline_cv_results = cross_validate(
 
             estimator=baseline_pipeline,
-
             X=X_train,
-
             y=y_train,
-
             cv=cv,
-
             scoring="f1",
-
             n_jobs=-1,
-
             return_train_score=False
         )
 
